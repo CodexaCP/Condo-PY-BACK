@@ -49,6 +49,7 @@ public class CondoDbContext(DbContextOptions<CondoDbContext> options) : DbContex
     public DbSet<InvoiceSeries> InvoiceSeries => Set<InvoiceSeries>();
     public DbSet<Invoice> Invoices => Set<Invoice>();
     public DbSet<InvoiceAuditLog> InvoiceAuditLogs => Set<InvoiceAuditLog>();
+    public DbSet<InvoiceCharge> InvoiceCharges => Set<InvoiceCharge>();
     public DbSet<CreditNote> CreditNotes => Set<CreditNote>();
     public DbSet<CreditNoteLine> CreditNoteLines => Set<CreditNoteLine>();
     public DbSet<CreditNoteAttachment> CreditNoteAttachments => Set<CreditNoteAttachment>();
@@ -1024,7 +1025,26 @@ public class CondoDbContext(DbContextOptions<CondoDbContext> options) : DbContex
             .HasForeignKey(x => x.UnitId).OnDelete(DeleteBehavior.Restrict);
         modelBuilder.Entity<Invoice>()
             .HasOne(x => x.Payment).WithMany()
-            .HasForeignKey(x => x.PaymentId).OnDelete(DeleteBehavior.Restrict);
+            .HasForeignKey(x => x.PaymentId).IsRequired(false).OnDelete(DeleteBehavior.Restrict);
+        modelBuilder.Entity<Invoice>().Property(x => x.Kind).HasConversion<string>().HasMaxLength(20);
+        modelBuilder.Entity<Invoice>()
+            .HasOne(x => x.ExpensePeriod).WithMany()
+            .HasForeignKey(x => x.ExpensePeriodId).IsRequired(false).OnDelete(DeleteBehavior.Restrict);
+        // Una sola factura vigente del periodo por unidad: es la defensa contra la doble emision (doble clic, reintentos o
+        // publicaciones simultaneas). Quedan fuera las anuladas, las de mora (pueden ser varias) y las anteriores (con pago).
+        modelBuilder.Entity<Invoice>().HasIndex(x => new { x.UnitId, x.ExpensePeriodId }).IsUnique()
+            .HasFilter("[IsDeleted] = 0 AND [PaymentId] IS NULL AND [Kind] = 'Period' AND [Status] <> 'Voided'");
+
+        // ── InvoiceCharge ──────────────────────────────────────────────────────
+        modelBuilder.Entity<InvoiceCharge>().Property(x => x.Amount).HasColumnType("decimal(18,2)");
+        modelBuilder.Entity<InvoiceCharge>().HasIndex(x => x.InvoiceId);
+        modelBuilder.Entity<InvoiceCharge>().HasIndex(x => x.ExpenseChargeId);
+        modelBuilder.Entity<InvoiceCharge>()
+            .HasOne(x => x.Invoice).WithMany(x => x.Charges)
+            .HasForeignKey(x => x.InvoiceId).OnDelete(DeleteBehavior.Restrict);
+        modelBuilder.Entity<InvoiceCharge>()
+            .HasOne(x => x.ExpenseCharge).WithMany()
+            .HasForeignKey(x => x.ExpenseChargeId).OnDelete(DeleteBehavior.Restrict);
         modelBuilder.Entity<Invoice>().HasIndex(x => x.OwnerPaymentId);
         modelBuilder.Entity<Invoice>()
             .HasOne(x => x.OwnerPayment).WithMany()

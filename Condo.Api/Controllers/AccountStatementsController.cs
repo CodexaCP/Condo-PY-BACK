@@ -366,7 +366,7 @@ public class AccountStatementsController(ICondoDbContext dbContext, IAccessScope
         });
     }
 
-    // Facturas emitidas de los pagos de esta unidad en este periodo (para descargarlas desde la app).
+    // Facturas de esta unidad en este periodo, emitidas al publicar la liquidacion o a partir de un pago anterior (para descargarlas desde la app).
     [HttpGet("units/{unitId:guid}/periods/{expensePeriodId:guid}/invoices")]
     public async Task<ActionResult<IReadOnlyList<OwnerPaymentInvoiceDto>>> GetUnitPeriodInvoices(
         Guid unitId, Guid expensePeriodId, CancellationToken cancellationToken)
@@ -384,14 +384,13 @@ public class AccountStatementsController(ICondoDbContext dbContext, IAccessScope
                            && (!IsEndUser || x.Status == ExpensePeriodStatus.Published), cancellationToken);
         if (!periodVisible) return NotFound();
 
-        // Cada factura queda ligada a un unico comprobante (unidad + periodo) a traves de i.Payment
-        // (ver InvoicesController.CreateDraftsFromOwnerPayment). No hace falta (ni conviene) buscar por
-        // Reference del OwnerPayment: eso traia tambien facturas de OTROS periodos cubiertos por el mismo
-        // pago aprobado, mostrando en un mes facturas que en realidad correspondian a otros meses.
+        // Las facturas emitidas al publicar la liquidacion (sin pago) se ligan al periodo directamente; las anteriores, a traves de su
+        // pago. No se busca por Reference del OwnerPayment: eso traia facturas de OTROS periodos cubiertos por el mismo pago.
         var invoices = await dbContext.Invoices
             .AsNoTracking()
             .Where(i => !i.IsDeleted && i.UnitId == unitId && i.Status == InvoiceStatus.Issued
-                        && i.Payment != null && !i.Payment.IsReversed && i.Payment.ExpensePeriodId == expensePeriodId)
+                        && ((i.PaymentId == null && i.ExpensePeriodId == expensePeriodId)
+                            || (i.Payment != null && !i.Payment.IsReversed && i.Payment.ExpensePeriodId == expensePeriodId)))
             .OrderBy(i => i.Numero)
             .Select(i => new OwnerPaymentInvoiceDto
             {

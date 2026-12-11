@@ -72,8 +72,7 @@ public class InvoiceRefreshClientTests
             var scope = new FakeAccessScope(tenant);
             scope.Buildings.Add(building.Id);
             Controller = new InvoicesController(
-                T.Db, scope, tenant, new FakeEnv(),
-                new InvoiceDraftService(T.Db, scope),
+                T.Db, scope, tenant, new FakeEnv(), InvoicingKit.Issuance(T.Db),
                 new PushDispatcher(T.Db, new NoopPushSender(), NullLogger<PushDispatcher>.Instance));
         }
 

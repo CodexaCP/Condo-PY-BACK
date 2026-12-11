@@ -46,5 +46,7 @@ public enum NotificationType
     PaymentDueToday = 42,
     LateFeeApplied = 43,
     // Un cobro online que el proveedor confirmo pero no se pudo aplicar (el importe cambio, el comprobante ya estaba pagado...): lo resuelve la administracion.
-    OnlinePaymentReviewRequired = 44
+    OnlinePaymentReviewRequired = 44,
+    // La emision de facturas al publicar un periodo se detuvo (timbrado agotado o vencido): la administracion debe cargar uno nuevo.
+    InvoiceIssuanceStalled = 45
 }

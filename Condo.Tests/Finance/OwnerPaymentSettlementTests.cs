@@ -37,7 +37,7 @@ public class OwnerPaymentSettlementTests : IDisposable
         var credits = new OwnerCreditService(_env.T.Db);
         var comprobantes = new ComprobanteService(_env.T.Db, credits);
         return new OwnerPaymentsController(
-            _env.T.Db, _env.Tenant, _env.Access, credits, comprobantes, new InvoiceDraftService(_env.T.Db, _env.Access),
+            _env.T.Db, _env.Tenant, _env.Access, credits, comprobantes,
             new PushDispatcher(_env.T.Db, new NoopPushSender(), NullLogger<PushDispatcher>.Instance),
             new OwnerPaymentSettlementService(_env.T.Db, credits, comprobantes));
     }
@@ -198,7 +198,7 @@ public class OwnerPaymentSettlementTests : IDisposable
     }
 
     [Fact]
-    public async Task RegistrarGeneraElAvisoAlPropietarioYUnBorradorDeFacturaPorComprobante()
+    public async Task RegistrarGeneraElAvisoAlPropietarioYNoCreaNingunaFactura()
     {
         var unit = _env.T.AddUnit(_env.Building);
         var owner = AddOwner(unit);
@@ -213,16 +213,8 @@ public class OwnerPaymentSettlementTests : IDisposable
         Assert.Equal(dto.Id, notice.EntityId);
         Assert.Contains("Gs. 100.000", notice.Body);
 
-        var drafts = InvoicesOf(owner);
-        Assert.Equal(2, drafts.Count);
-        Assert.All(drafts, d =>
-        {
-            Assert.Equal(InvoiceStatus.Draft, d.Status);
-            Assert.Equal(dto.Id, d.OwnerPaymentId);
-            Assert.Equal(_env.Admin.Id, d.CreatedByUserId);
-        });
-        Assert.Equal(new[] { 40_000m, 60_000m }, drafts.Select(d => d.MontoTotal).OrderBy(x => x).ToArray());
-        Assert.Equal(2, Fresh().InvoiceAuditLogs.Count(x => x.Action == InvoiceAuditAction.DraftCreated));
+        // Pagar ya no emite ni prepara ninguna factura: la factura se emitio al publicar la liquidacion.
+        Assert.Empty(InvoicesOf(owner));
     }
 
     [Fact]
@@ -305,7 +297,7 @@ public class OwnerPaymentSettlementTests : IDisposable
 
         Assert.Equal("No tiene comprobantes pendientes de pago.", Text(second, 400));
         Assert.Single(PaymentsOf(owner));
-        Assert.Single(InvoicesOf(owner));
+        Assert.Empty(InvoicesOf(owner));
     }
 
     [Fact]
@@ -324,7 +316,7 @@ public class OwnerPaymentSettlementTests : IDisposable
         Assert.Equal(2, dto.Units.Count);
         Assert.Equal(100_000m, dto.Units.Single(u => u.UnitCode == "A1").AllocatedAmount);
         Assert.Equal(50_000m, dto.Units.Single(u => u.UnitCode == "A2").AllocatedAmount);
-        Assert.Equal(2, InvoicesOf(owner).Count);
+        Assert.Empty(InvoicesOf(owner));
     }
 
     // ── Saldo a favor ────────────────────────────────────────────────────────
@@ -350,7 +342,7 @@ public class OwnerPaymentSettlementTests : IDisposable
         Assert.Equal(payment.Id, applied.PaymentId);
         Assert.All(movements.Where(m => m.Kind == OwnerCreditMovementKind.Generated), m => Assert.Equal(0m, m.RemainingAmount));
         Assert.Equal(100_000m, Assert.Single(dto.Units).AllocatedAmount);
-        Assert.Equal(100_000m, Assert.Single(InvoicesOf(owner)).MontoTotal);
+        Assert.Empty(InvoicesOf(owner));
     }
 
     [Fact]
@@ -561,7 +553,7 @@ public class OwnerPaymentSettlementTests : IDisposable
 
         Assert.Single(PaymentsOf(owner));
         Assert.Empty(NotificationsFor(owner.Id));
-        Assert.Single(InvoicesOf(owner));   // el borrador de factura no depende del aviso
+        Assert.Empty(InvoicesOf(owner));   // pagar no crea facturas, con o sin aviso
     }
 
     // ═════════════════════════════════════════════════════════════════════════
@@ -688,9 +680,7 @@ public class OwnerPaymentSettlementTests : IDisposable
 
         var notice = Assert.Single(NotificationsFor(owner.Id), n => n.Type == NotificationType.PaymentApproved);
         Assert.Equal("Tu pago fue aprobado", notice.Title);
-        var draft = Assert.Single(InvoicesOf(owner));
-        Assert.Equal(InvoiceStatus.Draft, draft.Status);
-        Assert.Equal(declared.Id, draft.OwnerPaymentId);
+        Assert.Empty(InvoicesOf(owner));
         Assert.Empty((await Preview(owner)).Comprobantes);
     }
 
@@ -739,7 +729,7 @@ public class OwnerPaymentSettlementTests : IDisposable
 
         Assert.Equal("Solo se pueden aprobar pagos en estado EN REVISIÓN.", Text(otraVez, 400));
         Assert.Single(PaymentsOf(owner));
-        Assert.Single(InvoicesOf(owner));
+        Assert.Empty(InvoicesOf(owner));
     }
 
     [Fact]

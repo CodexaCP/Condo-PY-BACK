@@ -7,7 +7,11 @@ public class Invoice : CompanyScopedEntity
 {
     public Guid BuildingId { get; set; }
     public Guid UnitId { get; set; }
-    public Guid PaymentId { get; set; }
+    // Facturas nuevas (emitidas al publicar la liquidacion) no tienen pago: se ligan por cargos (InvoiceCharge). Las anteriores si.
+    public Guid? PaymentId { get; set; }
+    // Periodo de la factura. Las facturas anteriores lo reciben por migracion desde su pago.
+    public Guid? ExpensePeriodId { get; set; }
+    public InvoiceKind Kind { get; set; } = InvoiceKind.Period;
     public Guid? InvoiceSeriesId { get; set; }
     // Pago de propietario aprobado del que sale esta factura (una factura por unidad cubre todo lo aplicado a esa unidad).
     public Guid? OwnerPaymentId { get; set; }
@@ -41,6 +45,8 @@ public class Invoice : CompanyScopedEntity
     public Building? Building { get; set; }
     public Unit? Unit { get; set; }
     public Payment? Payment { get; set; }
+    public ExpensePeriod? ExpensePeriod { get; set; }
+    public ICollection<InvoiceCharge> Charges { get; set; } = new List<InvoiceCharge>();
     public OwnerPayment? OwnerPayment { get; set; }
     public InvoiceSeries? Series { get; set; }
     public Invoice? ReemplazadaPorInvoice { get; set; }

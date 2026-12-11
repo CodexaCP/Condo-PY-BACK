@@ -112,7 +112,7 @@ public class OnlinePaymentFlowTests : IDisposable
         var credits = new OwnerCreditService(db);
         var comprobantes = new ComprobanteService(db, credits);
         return new OnlinePaymentService(
-            db, credits, comprobantes, new OwnerPaymentSettlementService(db, credits, comprobantes), new InvoiceDraftService(db, _env.Access),
+            db, credits, comprobantes, new OwnerPaymentSettlementService(db, credits, comprobantes),
             new PushDispatcher(db, new NoopPushSender(), NullLogger<PushDispatcher>.Instance), _protector,
             new PaymentProviderRegistry([new FakePaymentProvider()]), Settings(), NullLogger<OnlinePaymentService>.Instance);
     }
@@ -331,7 +331,7 @@ public class OnlinePaymentFlowTests : IDisposable
         var credits = new OwnerCreditService(_env.T.Db);
         var comprobantes = new ComprobanteService(_env.T.Db, credits);
         var api = new OwnerPaymentsController(
-            _env.T.Db, _env.Tenant, _env.Access, credits, comprobantes, new InvoiceDraftService(_env.T.Db, _env.Access),
+            _env.T.Db, _env.Tenant, _env.Access, credits, comprobantes,
             new PushDispatcher(_env.T.Db, new NoopPushSender(), NullLogger<PushDispatcher>.Instance),
             new OwnerPaymentSettlementService(_env.T.Db, credits, comprobantes));
         _env.Tenant.CompanyId = _env.Company.Id;
@@ -442,7 +442,7 @@ public class OnlinePaymentFlowTests : IDisposable
         var comprobantes = new ComprobanteService(_env.T.Db, credits);
         var service = new OnlinePaymentService(
             _env.T.Db, credits, comprobantes, new OwnerPaymentSettlementService(_env.T.Db, credits, comprobantes),
-            new InvoiceDraftService(_env.T.Db, _env.Access), new PushDispatcher(_env.T.Db, new NoopPushSender(), NullLogger<PushDispatcher>.Instance),
+            new PushDispatcher(_env.T.Db, new NoopPushSender(), NullLogger<PushDispatcher>.Instance),
             _protector, new PaymentProviderRegistry([new FailingProvider()]), Settings(), NullLogger<OnlinePaymentService>.Instance);
 
         var result = await Create(service: service);
@@ -575,7 +575,7 @@ public class OnlinePaymentFlowTests : IDisposable
     }
 
     [Fact]
-    public async Task ElPagoOnlineGeneraElAvisoAlPropietarioYLosBorradoresDeFacturaSinSesion()
+    public async Task ElPagoOnlineGeneraElAvisoAlPropietarioYNoCreaFacturasSinSesion()
     {
         // El aviso del proveedor llega sin sesion: nadie tiene el edificio asignado, y aun asi los borradores se generan.
         _env.Access.Buildings.Clear();
@@ -586,13 +586,8 @@ public class OnlinePaymentFlowTests : IDisposable
         var notice = Assert.Single(Fresh().Notifications.Where(n => n.RecipientId == _owner.Id).ToList());
         Assert.Equal(NotificationType.PaymentApproved, notice.Type);
         Assert.Contains("Tu pago online fue aprobado", notice.Title);
-        var drafts = Fresh().Invoices.ToList();
-        Assert.Equal(2, drafts.Count);
-        Assert.All(drafts, d =>
-        {
-            Assert.Equal(InvoiceStatus.Draft, d.Status);
-            Assert.Equal(_env.Admin.Id, d.CreatedByUserId);   // quien activo la conexion
-        });
+        // El pago online ya no crea facturas: la factura se emitio al publicar la liquidacion.
+        Assert.Empty(Fresh().Invoices.ToList());
     }
 
     [Fact]
@@ -624,7 +619,7 @@ public class OnlinePaymentFlowTests : IDisposable
         Assert.True(first.Success && second.Success && third.Success);
         Assert.Single(Fresh().OwnerPayments.ToList());
         Assert.Single(Fresh().Payments.ToList());
-        Assert.Single(Fresh().Invoices.ToList());
+        Assert.Empty(Fresh().Invoices.ToList());
         var inbound = Events().Where(e => e.Direction == PaymentEventDirection.Inbound).ToList();
         Assert.Equal(3, inbound.Count);
         Assert.Equal([PaymentEventOutcomes.Applied, PaymentEventOutcomes.Duplicate, PaymentEventOutcomes.Duplicate], inbound.Select(e => e.Outcome).ToArray());

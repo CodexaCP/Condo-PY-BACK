@@ -114,6 +114,7 @@ public class ConfigCenterPhase3Tests : IDisposable
     private ExpensePeriodsController Periods() => new(
         _env.T.Db, _env.Access, _env.Tenant, new ExpenseSettlementDistributionService(_env.T.Db), new StubWebHostEnvironment(Path.GetTempPath()), new DocumentVerificationService(_env.T.Db, new ConfigurationBuilder().Build()),
         new OwnerCreditService(_env.T.Db), new PushDispatcher(_env.T.Db, new NoopPushSender(), NullLogger<PushDispatcher>.Instance),
+        InvoicingKit.Locales(_env.T.Db), InvoicingKit.Issuance(_env.T.Db), InvoicingKit.Publication(_env.T.Db),
         NullLogger<ExpensePeriodsController>.Instance);
 
     private static void AssertStatus<T>(ActionResult<T> result, int status) =>
@@ -992,7 +993,7 @@ public class ConfigCenterPhase3Tests : IDisposable
         var credits = new OwnerCreditService(_env.T.Db);
         var comprobantes = new ComprobanteService(_env.T.Db, credits);
         return new OwnerPaymentsController(
-            _env.T.Db, _env.Tenant, _env.Access, credits, comprobantes, new InvoiceDraftService(_env.T.Db, _env.Access),
+            _env.T.Db, _env.Tenant, _env.Access, credits, comprobantes,
             new PushDispatcher(_env.T.Db, new NoopPushSender(), NullLogger<PushDispatcher>.Instance),
             new OwnerPaymentSettlementService(_env.T.Db, credits, comprobantes));
     }

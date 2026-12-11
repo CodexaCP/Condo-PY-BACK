@@ -46,7 +46,8 @@ builder.Services.AddSingleton<Condo.Api.Services.ISecretProtector>(_ =>
 });
 builder.Services.AddScoped<Condo.Api.Services.CompanyLocaleService>();
 builder.Services.AddScoped<Condo.Api.Services.ComprobanteService>();
-builder.Services.AddScoped<Condo.Api.Services.InvoiceDraftService>();
+builder.Services.AddScoped<Condo.Api.Services.InvoiceIssuanceService>();
+builder.Services.AddScoped<Condo.Api.Services.PeriodPublicationService>();
 builder.Services.AddScoped<Condo.Api.Services.OwnerPaymentSettlementService>();
 // Pagos online: interruptores del servidor, adaptadores de proveedores (por ahora solo el simulador) y el orquestador de cobros.
 builder.Services.AddSingleton<Condo.Api.Services.OnlinePaymentSettings>();
@@ -94,6 +95,7 @@ builder.Services.AddHostedService<PlanExpiryService>();
 builder.Services.AddHostedService<OverdueAmenityReservationEnforcementService>();
 builder.Services.AddHostedService<MarketplaceMaintenanceService>();
 builder.Services.AddHostedService<PaymentIntentMaintenanceService>();
+builder.Services.AddHostedService<PeriodPublicationWorker>();
 builder.Services.AddHostedService<AdCampaignMaintenanceService>();
 // APK nuevo publicado en el sitio: lo detecta y avisa por push a los celulares con la app instalada.
 builder.Services.AddSingleton<ApkInfoService>();

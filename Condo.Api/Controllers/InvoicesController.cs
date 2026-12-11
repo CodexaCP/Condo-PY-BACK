@@ -19,7 +19,7 @@ namespace Condo.Api.Controllers;
 [RequiresCapability("EmitsInvoices")]
 public class InvoicesController(
     ICondoDbContext dbContext, IAccessScopeService accessScope, ITenantContext tenantContext, IWebHostEnvironment env,
-    Condo.Api.Services.InvoiceDraftService draftService, Condo.Api.Services.PushDispatcher pushDispatcher) : ControllerBase
+    Condo.Api.Services.InvoiceIssuanceService issuance, Condo.Api.Services.PushDispatcher pushDispatcher) : ControllerBase
 {
     [HttpGet]
     public async Task<ActionResult<IReadOnlyList<InvoiceDto>>> GetAll(
@@ -61,10 +61,10 @@ public class InvoicesController(
                 x.Building != null ? ((x.Building.ContactPhonePrefix ?? "") + " " + (x.Building.ContactPhone ?? "")).Trim() : null,
                 x.Status, x.Numero, x.NumeroFormateado, x.MontoTotal, x.DetalleSnapshotJson,
                 x.FechaEmisionUtc, x.FechaAnulacionUtc, x.MotivoAnulacion, x.ReemplazadaPorInvoiceId, x.CreatedAtUtc,
-                x.Payment != null && x.Payment.ExpensePeriod != null ? x.Payment.ExpensePeriod.DueDate : (DateOnly?)null,
-                x.Payment != null ? x.Payment.ExpensePeriodId : (Guid?)null,
-                x.Payment != null && x.Payment.ExpensePeriod != null ? x.Payment.ExpensePeriod.Year : (int?)null,
-                x.Payment != null && x.Payment.ExpensePeriod != null ? x.Payment.ExpensePeriod.Month : (int?)null,
+                x.ExpensePeriod != null ? x.ExpensePeriod.DueDate : (DateOnly?)null,
+                x.ExpensePeriodId,
+                x.ExpensePeriod != null ? x.ExpensePeriod.Year : (int?)null,
+                x.ExpensePeriod != null ? x.ExpensePeriod.Month : (int?)null,
                 x.Unit != null ? x.Unit.Coefficient : 0m,
                 x.Series != null ? x.Series.FieldPositionsJson : null,
                 x.Series != null && x.Series.HideFrame,
@@ -115,7 +115,11 @@ public class InvoicesController(
         var issued = await invoiceQuery.CountAsync(x => x.Status == InvoiceStatus.Issued, cancellationToken);
 
         // Filtros propios de la lista de pagos sin facturar (no afectan los conteos de arriba).
-        var unbilledQuery = paymentQuery.Where(p => !dbContext.Invoices.Any(inv => !inv.IsDeleted && inv.PaymentId == p.Id));
+        // Un pago ya esta facturado si tiene factura propia (anteriores) o si el periodo de su unidad tiene la factura emitida al publicar.
+        var unbilledQuery = paymentQuery.Where(p => !dbContext.Invoices.Any(inv => !inv.IsDeleted
+            && (inv.PaymentId == p.Id
+                || (inv.PaymentId == null && inv.UnitId == p.UnitId && inv.ExpensePeriodId == p.ExpensePeriodId
+                    && inv.Kind == InvoiceKind.Period && inv.Status != InvoiceStatus.Voided))));
         if (from.HasValue) unbilledQuery = unbilledQuery.Where(p => p.PaymentDate >= from.Value);
         if (to.HasValue) unbilledQuery = unbilledQuery.Where(p => p.PaymentDate <= to.Value);
         if (!string.IsNullOrWhiteSpace(search))
@@ -172,8 +176,8 @@ public class InvoicesController(
         if (q.BuildingId.HasValue) query = query.Where(x => x.BuildingId == q.BuildingId.Value);
         if (q.UnitId.HasValue) query = query.Where(x => x.UnitId == q.UnitId.Value);
         if (q.Status.HasValue) query = query.Where(x => x.Status == q.Status.Value);
-        if (q.Year.HasValue) query = query.Where(x => x.Payment!.ExpensePeriod!.Year == q.Year.Value);
-        if (q.Month.HasValue) query = query.Where(x => x.Payment!.ExpensePeriod!.Month == q.Month.Value);
+        if (q.Year.HasValue) query = query.Where(x => x.ExpensePeriod!.Year == q.Year.Value);
+        if (q.Month.HasValue) query = query.Where(x => x.ExpensePeriod!.Month == q.Month.Value);
 
         if (q.From.HasValue)
         {
@@ -208,7 +212,7 @@ public class InvoicesController(
                 (x.NumeroFormateado != null && x.NumeroFormateado.Contains(term))
                 || x.Unit!.Code.Contains(term)
                 || x.Building!.Name.Contains(term)
-                || x.Payment!.Reference.Contains(term)
+                || (x.Payment != null && x.Payment.Reference.Contains(term))
                 || (x.Series != null && x.Series.NumeroTimbrado.Contains(term))
                 || dbContext.UnitOwners.Any(o => !o.IsDeleted && o.UnitId == x.UnitId && o.Owner != null && o.Owner.FullName.Contains(term)));
         }
@@ -237,8 +241,8 @@ public class InvoicesController(
             "monto" => descending ? query.OrderByDescending(x => x.MontoTotal) : query.OrderBy(x => x.MontoTotal),
             "unidad" => descending ? query.OrderByDescending(x => x.Unit!.Code) : query.OrderBy(x => x.Unit!.Code),
             "periodo" => descending
-                ? query.OrderByDescending(x => x.Payment!.ExpensePeriod!.Year).ThenByDescending(x => x.Payment!.ExpensePeriod!.Month)
-                : query.OrderBy(x => x.Payment!.ExpensePeriod!.Year).ThenBy(x => x.Payment!.ExpensePeriod!.Month),
+                ? query.OrderByDescending(x => x.ExpensePeriod!.Year).ThenByDescending(x => x.ExpensePeriod!.Month)
+                : query.OrderBy(x => x.ExpensePeriod!.Year).ThenBy(x => x.ExpensePeriod!.Month),
             _ => descending
                 ? query.OrderByDescending(x => x.FechaEmisionUtc ?? x.CreatedAtUtc)
                 : query.OrderBy(x => x.FechaEmisionUtc ?? x.CreatedAtUtc)
@@ -267,12 +271,12 @@ public class InvoicesController(
                 PaymentReference = x.Payment != null ? x.Payment.Reference : string.Empty,
                 PaymentDate = x.Payment != null ? x.Payment.PaymentDate : default,
                 PaymentAmount = x.Payment != null ? x.Payment.Amount : 0m,
-                ExpensePeriodId = x.Payment != null ? x.Payment.ExpensePeriodId : Guid.Empty,
-                PeriodYear = x.Payment != null && x.Payment.ExpensePeriod != null ? x.Payment.ExpensePeriod.Year : 0,
-                PeriodMonth = x.Payment != null && x.Payment.ExpensePeriod != null ? x.Payment.ExpensePeriod.Month : 0,
-                PeriodName = x.Payment != null && x.Payment.ExpensePeriod != null ? x.Payment.ExpensePeriod.Name : string.Empty,
-                PeriodStatus = x.Payment != null && x.Payment.ExpensePeriod != null ? x.Payment.ExpensePeriod.Status : default,
-                PeriodDueDate = x.Payment != null && x.Payment.ExpensePeriod != null ? x.Payment.ExpensePeriod.DueDate : default
+                ExpensePeriodId = x.ExpensePeriodId ?? Guid.Empty,
+                PeriodYear = x.ExpensePeriod != null ? x.ExpensePeriod.Year : 0,
+                PeriodMonth = x.ExpensePeriod != null ? x.ExpensePeriod.Month : 0,
+                PeriodName = x.ExpensePeriod != null ? x.ExpensePeriod.Name : string.Empty,
+                PeriodStatus = x.ExpensePeriod != null ? x.ExpensePeriod.Status : default,
+                PeriodDueDate = x.ExpensePeriod != null ? x.ExpensePeriod.DueDate : default
             })
             .ToListAsync(cancellationToken);
 
@@ -390,6 +394,14 @@ public class InvoicesController(
             return Conflict("Este pago ya tiene una factura vigente (borrador o emitida).");
         }
 
+        var periodInvoiced = await dbContext.Invoices.AnyAsync(x =>
+            !x.IsDeleted && x.PaymentId == null && x.UnitId == payment.UnitId && x.ExpensePeriodId == payment.ExpensePeriodId
+            && x.Kind == InvoiceKind.Period && x.Status != InvoiceStatus.Voided, cancellationToken);
+        if (periodInvoiced)
+        {
+            return Conflict("El período de esta unidad ya tiene su factura, emitida al publicar la liquidación. No hace falta otra por el pago.");
+        }
+
         var allocations = await dbContext.PaymentAllocations
             .AsNoTracking()
             .Where(a => !a.IsDeleted && a.PaymentId == request.PaymentId)
@@ -414,6 +426,7 @@ public class InvoicesController(
             BuildingId = payment.Unit.BuildingId,
             UnitId = payment.UnitId,
             PaymentId = payment.Id,
+            ExpensePeriodId = payment.ExpensePeriodId,
             Status = InvoiceStatus.Draft,
             MontoTotal = payment.Amount,
             DetalleSnapshotJson = JsonSerializer.Serialize(allocations),
@@ -431,38 +444,38 @@ public class InvoicesController(
         return CreatedAtAction(nameof(GetById), new { id = entity.Id }, ToDto(row!));
     }
 
-    // Un pago de propietario aprobado cubre uno o más comprobantes completos (unidad + periodo). Cada
-    // comprobante queda registrado como un pago; se prepara un borrador de factura por comprobante
-    // (capital y mora), ligado al pago aprobado: unidad, comprobante, pago y factura quedan enlazados.
-    [HttpPost("draft-from-owner-payment")]
-    public async Task<ActionResult<IReadOnlyList<InvoiceDto>>> CreateDraftsFromOwnerPayment(
-        [FromBody] CreateOwnerPaymentInvoiceDraftsRequest request, CancellationToken cancellationToken)
+    // Factura de mora: aparte de la del periodo y siempre manual. Factura los cargos de mora de la unidad en ese periodo que todavia
+    // no estan facturados, con el timbrado activo del edificio.
+    [HttpPost("late-fee")]
+    public async Task<ActionResult<InvoiceDto>> IssueLateFeeInvoice(
+        [FromBody] IssueLateFeeInvoiceRequest request, CancellationToken cancellationToken)
     {
         if (!CanManageInvoices()) return Forbid();
-        if (request.OwnerPaymentId == Guid.Empty) return BadRequest("El pago es obligatorio.");
 
-        var ownerPayment = await dbContext.OwnerPayments
-            .AsNoTracking()
-            .FirstOrDefaultAsync(x => !x.IsDeleted && x.Id == request.OwnerPaymentId, cancellationToken);
+        var period = await dbContext.ExpensePeriods.AsNoTracking()
+            .FirstOrDefaultAsync(x => !x.IsDeleted && x.Id == request.ExpensePeriodId, cancellationToken);
+        if (period is null) return BadRequest("El período no existe.");
+        if (!await accessScope.CanAccessBuildingAsync(period.BuildingId, cancellationToken)) return Forbid();
+        if (period.Status != ExpensePeriodStatus.Published)
+            return BadRequest("Solo se factura la mora de un período publicado.");
 
-        if (ownerPayment is null) return BadRequest("El pago no existe.");
-        if (!accessScope.IsSuperAdmin && ownerPayment.CompanyId != tenantContext.CompanyId) return Forbid();
-        if (ownerPayment.Status != OwnerPaymentStatus.Approved)
-            return BadRequest("Solo se pueden facturar pagos aprobados.");
+        var unitInBuilding = await dbContext.Units.AsNoTracking()
+            .AnyAsync(x => !x.IsDeleted && x.Id == request.UnitId && x.BuildingId == period.BuildingId, cancellationToken);
+        if (!unitInBuilding) return BadRequest("La unidad no pertenece al edificio del período.");
 
-        var created = await draftService.CreateDraftsFromOwnerPaymentAsync(ownerPayment, tenantContext.UserId, cancellationToken);
-
-        if (created.Count == 0)
-            return Conflict("Este pago no tiene comprobantes pendientes de facturar (ya se generaron antes, o no se aplicó a ningún cargo).");
-
-        var result = new List<InvoiceDto>();
-        foreach (var id in created)
+        var (result, invoiceId) = await issuance.IssueLateFeeAsync(period, request.UnitId, tenantContext.UserId, cancellationToken);
+        switch (result)
         {
-            var row = await LoadRowAsync(id, cancellationToken);
-            if (row is not null) result.Add(ToDto(row));
+            case Condo.Api.Services.InvoiceIssuanceService.IssueResult.NothingToInvoice:
+                return Conflict("Esta unidad no tiene mora pendiente de facturar en el período.");
+            case Condo.Api.Services.InvoiceIssuanceService.IssueResult.AlreadyIssued:
+                return Conflict("La mora de esta unidad ya fue facturada.");
+            case Condo.Api.Services.InvoiceIssuanceService.IssueResult.SeriesExhausted:
+                return Conflict("El timbrado de facturas está agotado, vencido o inactivo. Cargá un timbrado nuevo antes de emitir.");
         }
 
-        return Ok(result);
+        var row = await LoadRowAsync(invoiceId!.Value, cancellationToken);
+        return Ok(ToDto(row!));
     }
 
     [HttpGet("{id:guid}/pdf")]
@@ -710,12 +723,21 @@ public class InvoicesController(
             BuildingId = invoice.BuildingId,
             UnitId = invoice.UnitId,
             PaymentId = invoice.PaymentId,
+            ExpensePeriodId = invoice.ExpensePeriodId,
+            Kind = invoice.Kind,
             OwnerPaymentId = invoice.OwnerPaymentId,
             Status = InvoiceStatus.Draft,
             MontoTotal = invoice.MontoTotal,
             DetalleSnapshotJson = invoice.DetalleSnapshotJson,
             CreatedByUserId = tenantContext.UserId
         };
+
+        // La sucesora cubre los mismos cargos: asi la emision automatica no los vuelve a facturar y el pago sigue ligado a ellos.
+        var voidedCharges = await dbContext.InvoiceCharges.AsNoTracking()
+            .Where(x => !x.IsDeleted && x.InvoiceId == invoice.Id)
+            .ToListAsync(cancellationToken);
+        foreach (var link in voidedCharges)
+            successor.Charges.Add(new InvoiceCharge { CompanyId = link.CompanyId, ExpenseChargeId = link.ExpenseChargeId, Amount = link.Amount });
 
         dbContext.Invoices.Add(successor);
         await dbContext.SaveChangesAsync(cancellationToken);
@@ -765,6 +787,35 @@ public class InvoicesController(
     // no por /draft-from-owner-payment), se busca por Payment.Reference, mismo patrón que OwnerPaymentsController.GetInvoices.
     private async Task AddInvoiceIssuedNotificationAsync(Invoice invoice, CancellationToken cancellationToken)
     {
+        // Factura sin pago (emitida desde la liquidacion): el aviso va a los propietarios y residentes de la unidad.
+        if (invoice.PaymentId is null && invoice.OwnerPaymentId is null)
+        {
+            var unitUsers = await dbContext.UnitOwners.AsNoTracking()
+                .Where(x => !x.IsDeleted && x.UnitId == invoice.UnitId)
+                .Select(x => x.OwnerId)
+                .ToListAsync(cancellationToken);
+            var residentUsers = await dbContext.UnitResidents.AsNoTracking()
+                .Where(x => !x.IsDeleted && x.EndDate == null && x.UnitId == invoice.UnitId
+                            && x.Resident != null && x.Resident.ApplicationUserId != null)
+                .Select(x => x.Resident!.ApplicationUserId!.Value)
+                .ToListAsync(cancellationToken);
+            var recipients = unitUsers.Concat(residentUsers).Distinct().ToList();
+            if (recipients.Count == 0) return;
+
+            const string invoiceTitle = "Tu factura fue emitida";
+            var invoiceBody = $"Se emitió la factura {invoice.NumeroFormateado}. Tocá para verla.";
+            foreach (var recipient in recipients)
+            {
+                dbContext.Notifications.Add(new Notification
+                {
+                    CompanyId = invoice.CompanyId, RecipientId = recipient, Type = NotificationType.InvoiceIssued,
+                    Title = invoiceTitle, Body = invoiceBody, EntityType = "Invoice", EntityId = invoice.Id
+                });
+            }
+            await pushDispatcher.NotifyUsersAsync(recipients, invoiceTitle, invoiceBody, "Invoice", invoice.Id, cancellationToken);
+            return;
+        }
+
         Guid? ownerPaymentId = invoice.OwnerPaymentId;
         Guid? recipientId = null;
         string reference = string.Empty;
@@ -779,7 +830,7 @@ public class InvoicesController(
         else
         {
             var payment = await dbContext.Payments.AsNoTracking()
-                .FirstOrDefaultAsync(x => x.Id == invoice.PaymentId, cancellationToken);
+                .FirstOrDefaultAsync(x => x.Id == invoice.PaymentId!.Value, cancellationToken);
             if (payment is not null)
             {
                 var ownerPayment = await dbContext.OwnerPayments.AsNoTracking()
@@ -846,10 +897,10 @@ public class InvoicesController(
                 x.Building != null ? ((x.Building.ContactPhonePrefix ?? "") + " " + (x.Building.ContactPhone ?? "")).Trim() : null,
                 x.Status, x.Numero, x.NumeroFormateado, x.MontoTotal, x.DetalleSnapshotJson,
                 x.FechaEmisionUtc, x.FechaAnulacionUtc, x.MotivoAnulacion, x.ReemplazadaPorInvoiceId, x.CreatedAtUtc,
-                x.Payment != null && x.Payment.ExpensePeriod != null ? x.Payment.ExpensePeriod.DueDate : (DateOnly?)null,
-                x.Payment != null ? x.Payment.ExpensePeriodId : (Guid?)null,
-                x.Payment != null && x.Payment.ExpensePeriod != null ? x.Payment.ExpensePeriod.Year : (int?)null,
-                x.Payment != null && x.Payment.ExpensePeriod != null ? x.Payment.ExpensePeriod.Month : (int?)null,
+                x.ExpensePeriod != null ? x.ExpensePeriod.DueDate : (DateOnly?)null,
+                x.ExpensePeriodId,
+                x.ExpensePeriod != null ? x.ExpensePeriod.Year : (int?)null,
+                x.ExpensePeriod != null ? x.ExpensePeriod.Month : (int?)null,
                 x.Unit != null ? x.Unit.Coefficient : 0m,
                 x.Series != null ? x.Series.FieldPositionsJson : null,
                 x.Series != null && x.Series.HideFrame,
@@ -902,7 +953,7 @@ public class InvoicesController(
     private sealed record InvoiceRow(
         Guid Id, Guid CompanyId, Guid BuildingId, string BuildingName,
         Guid UnitId, string UnitCode,
-        Guid PaymentId, Guid? InvoiceSeriesId,
+        Guid? PaymentId, Guid? InvoiceSeriesId,
         string? SeriesRazonSocial, string? SeriesRuc, string? SeriesNumeroTimbrado,
         string? SeriesEstablecimiento, string? SeriesPuntoExpedicion, DateOnly? SeriesVigenciaDesde, DateOnly? SeriesVigenciaHasta,
         string? BuildingAddress, string? BuildingPhone,

@@ -58,6 +58,24 @@ public class CreditNotesController(
         return Ok(rows.Select(r => ToDto(r, [], [])).ToList());
     }
 
+    // Cargos que componen una factura: los ligados al emitirla desde la liquidacion; en las anteriores, los que cubrio su pago.
+    private async Task<List<Guid>> LoadInvoiceChargeIdsAsync(Invoice invoice, CancellationToken cancellationToken)
+    {
+        if (invoice.PaymentId is null)
+        {
+            return await dbContext.InvoiceCharges.AsNoTracking()
+                .Where(x => !x.IsDeleted && x.InvoiceId == invoice.Id)
+                .Select(x => x.ExpenseChargeId)
+                .ToListAsync(cancellationToken);
+        }
+
+        return await dbContext.PaymentAllocations.AsNoTracking()
+            .Where(a => !a.IsDeleted && a.PaymentId == invoice.PaymentId)
+            .Select(a => a.ExpenseChargeId)
+            .Distinct()
+            .ToListAsync(cancellationToken);
+    }
+
     [HttpGet("{id:guid}")]
     public async Task<ActionResult<CreditNoteDto>> GetById(Guid id, CancellationToken cancellationToken)
     {
@@ -84,11 +102,10 @@ public class CreditNotesController(
         if (invoice is null) return NotFound();
         if (!await accessScope.CanAccessBuildingAsync(invoice.BuildingId, cancellationToken)) return Forbid();
 
-        var charges = await dbContext.PaymentAllocations
+        var invoiceChargeIds = await LoadInvoiceChargeIdsAsync(invoice, cancellationToken);
+        var charges = await dbContext.ExpenseCharges
             .AsNoTracking()
-            .Where(a => !a.IsDeleted && a.PaymentId == invoice.PaymentId && a.Charge != null && !a.Charge.IsReversal)
-            .Select(a => a.Charge!)
-            .Distinct()
+            .Where(c => !c.IsDeleted && !c.IsReversal && invoiceChargeIds.Contains(c.Id))
             .ToListAsync(cancellationToken);
 
         // Ajustado y pagado de TODOS los cargos en dos consultas (antes eran dos por cargo). Se suma en memoria para no depender de la
@@ -148,13 +165,7 @@ public class CreditNotesController(
 
         // Los cargos ajustables son los que efectivamente componen el comprobante de esta factura
         // (los que su Payment cubrio), no cualquier cargo de la unidad/periodo.
-        var validChargeIds = (await dbContext.PaymentAllocations
-                .AsNoTracking()
-                .Where(a => !a.IsDeleted && a.PaymentId == invoice.PaymentId)
-                .Select(a => a.ExpenseChargeId)
-                .Distinct()
-                .ToListAsync(cancellationToken))
-            .ToHashSet();
+        var validChargeIds = (await LoadInvoiceChargeIdsAsync(invoice, cancellationToken)).ToHashSet();
 
         var lineErrors = new List<string>();
         var newLines = new List<CreditNoteLine>();
@@ -733,6 +744,15 @@ public class CreditNotesController(
                 .FirstOrDefaultAsync(x => x.Id == ownerPaymentId.Value, cancellationToken);
             recipientId = ownerPayment?.OwnerId;
         }
+        else if (invoice.PaymentId is null)
+        {
+            // Factura emitida desde la liquidacion (sin pago): el aviso va al propietario principal de la unidad.
+            recipientId = await dbContext.UnitOwners.AsNoTracking()
+                .Where(x => !x.IsDeleted && x.UnitId == invoice.UnitId)
+                .OrderByDescending(x => x.IsPrimary).ThenBy(x => x.CreatedAtUtc)
+                .Select(x => (Guid?)x.OwnerId)
+                .FirstOrDefaultAsync(cancellationToken);
+        }
         else
         {
             var payment = await dbContext.Payments.AsNoTracking()
@@ -909,8 +929,8 @@ public class CreditNotesController(
                 Timbrado = x.Series != null ? x.Series.NumeroTimbrado : x.Invoice != null && x.Invoice.Series != null ? x.Invoice.Series.NumeroTimbrado : null,
                 Establecimiento = x.Series != null ? x.Series.Establecimiento : x.Invoice != null && x.Invoice.Series != null ? x.Invoice.Series.Establecimiento : null,
                 PuntoExpedicion = x.Series != null ? x.Series.PuntoExpedicion : x.Invoice != null && x.Invoice.Series != null ? x.Invoice.Series.PuntoExpedicion : null,
-                PeriodName = x.Invoice != null && x.Invoice.Payment != null && x.Invoice.Payment.ExpensePeriod != null ? x.Invoice.Payment.ExpensePeriod.Name : null,
-                PeriodDueDate = x.Invoice != null && x.Invoice.Payment != null && x.Invoice.Payment.ExpensePeriod != null ? x.Invoice.Payment.ExpensePeriod.DueDate : (DateOnly?)null,
+                PeriodName = x.Invoice != null && x.Invoice.ExpensePeriod != null ? x.Invoice.ExpensePeriod.Name : null,
+                PeriodDueDate = x.Invoice != null && x.Invoice.ExpensePeriod != null ? x.Invoice.ExpensePeriod.DueDate : (DateOnly?)null,
                 PaymentReference = x.Invoice != null && x.Invoice.Payment != null ? x.Invoice.Payment.Reference : null,
                 PaymentDate = x.Invoice != null && x.Invoice.Payment != null ? x.Invoice.Payment.PaymentDate : (DateOnly?)null,
                 PaymentAmount = x.Invoice != null && x.Invoice.Payment != null ? x.Invoice.Payment.Amount : (decimal?)null,

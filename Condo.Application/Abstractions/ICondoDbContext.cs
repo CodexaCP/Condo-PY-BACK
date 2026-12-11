@@ -50,6 +50,7 @@ public interface ICondoDbContext
     DbSet<InvoiceSeries> InvoiceSeries { get; }
     DbSet<Invoice> Invoices { get; }
     DbSet<InvoiceAuditLog> InvoiceAuditLogs { get; }
+    DbSet<InvoiceCharge> InvoiceCharges { get; }
     DbSet<CreditNote> CreditNotes { get; }
     DbSet<CreditNoteLine> CreditNoteLines { get; }
     DbSet<CreditNoteAttachment> CreditNoteAttachments { get; }
