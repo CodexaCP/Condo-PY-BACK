@@ -12,8 +12,8 @@ namespace Condo.Api.Controllers;
 
 /// <summary>
 /// Configuracion de las conexiones de pago online de la empresa (Centro de configuracion, seccion Pagos online): credenciales del comercio
-/// en el proveedor (por ahora Bancard Tpago y vPOS) y los edificios en los que se usan. La empresa es la titular del comercio, asi que
-/// la configuran el SuperAdmin y el Administrador de toda la empresa; el Operador y el Encargado solo ven el estado. Las claves secretas se
+/// en el proveedor (por ahora Bancard Tpago y vPOS) y los edificios en los que se usan. Es una integracion que maneja solo el SuperAdmin:
+/// ningun otro rol la ve ni la edita (ni siquiera el Administrador de la empresa titular del comercio). Las claves secretas se
 /// guardan cifradas, son de solo escritura (nunca se devuelven) y cada cambio queda en el historial. Esta etapa NO cobra nada: deja la
 /// conexion lista y validada para cuando se habilite el cobro.
 /// </summary>
@@ -34,15 +34,15 @@ public class PaymentConnectionsController(
     private const int HolderNoteMaxLength = 500;
     private const int HistoryLimit = 200;
 
-    private static readonly string[] ViewRoles = ["SuperAdmin", "CompanyAdmin", "CompanyOperator", "BuildingManager"];
+    private static readonly string[] ViewRoles = ["SuperAdmin"];
     private static readonly JsonSerializerOptions JsonOptions = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
 
     private bool CanView => ViewRoles.Contains(tenantContext.Role, StringComparer.OrdinalIgnoreCase);
 
-    // Las claves son de la empresa entera: solo el SuperAdmin y el Administrador sin acotar a un condominio las tocan.
-    private bool CanEdit => tenantContext.IsSuperAdmin || (tenantContext.IsCompanyAdmin && accessScope.HasFullCompanyScope);
+    // Las claves del comercio las maneja solo el SuperAdmin (la integracion con el proveedor es un servicio de la plataforma).
+    private bool CanEdit => tenantContext.IsSuperAdmin;
 
-    private ObjectResult Forbidden(string message = "Solo el Superadministrador y el Administrador de toda la empresa pueden configurar los pagos.") =>
+    private ObjectResult Forbidden(string message = "Solo el Superadministrador puede configurar la integración de pagos.") =>
         StatusCode(StatusCodes.Status403Forbidden, new { error = "payments_forbidden", message });
 
     private ConflictObjectResult Problem409(string error, string message) => Conflict(new { error, message });

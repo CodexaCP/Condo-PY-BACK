@@ -2,7 +2,7 @@
 
 **Alcance de esta etapa:** solo la **configuración**. La empresa carga su conexión con el comercio de Bancard (Tpago o vPOS), la asigna a edificios y la deja activada. **No se cobra nada todavía**: no existe el botón "Pagar ahora", ni el callback, ni la liquidación del pago online. Los propietarios siguen pagando como hasta ahora. Eso viene en las etapas siguientes (ver `PROPUESTA_PAGOS_ONLINE.md`, sección 5.2).
 
-Dónde está: **Centro de configuración → sección "Pagos online"** (opcional, la ven los cuatro roles administrativos; la editan el SuperAdmin y el Administrador de toda la empresa; el Operador y el Encargado solo ven el estado).
+Dónde está: **Centro de configuración → sección "Pagos online"** (opcional; **solo la ve y la edita el SuperAdmin**: el Administrador, el Operador y el Encargado no la ven y la API les responde 403).
 
 ## 1. Despliegue (en este orden)
 
@@ -78,8 +78,8 @@ Despliegue normal del backend (`/opt/condo-py-src` → publish → rsync) y del 
 5. **Edificios y activación**: intentar activar sin edificios (debe explicar el motivo); asignar uno y activar. Quitarle todos los edificios a una conexión activa: vuelve a *Pendiente de validación*.
 6. **Ambiente**: cambiar de Sandbox a Producción en una conexión activa: vuelve a *Pendiente de validación*. Al activar en Producción pide una confirmación extra.
 7. **Nombre repetido**: crear dos conexiones con el mismo nombre en la empresa: la segunda se rechaza.
-8. **Permisos**: como Operador o Encargado, la sección se ve en solo lectura (nombre, estado y sus edificios), **sin** datos del comercio, claves ni dirección de callback, y sin botones. Un Encargado solo ve las conexiones de sus edificios.
-9. **Otra empresa**: un Administrador de otra empresa no ve estas conexiones.
+8. **Permisos**: como Administrador, Operador o Encargado, la tarjeta «Pagos online» no aparece en el Centro, `?section=payments` no muestra el panel y `GET /api/payment-connections` responde 403.
+9. **Otra empresa**: el SuperAdmin elige la empresa; ningún otro rol accede a las conexiones, de ninguna empresa.
 10. **Resumen del Centro**: en la tarjeta "Pagos online" debe figurar *Completa* cuando hay una conexión activa para ese edificio y *Opcional* si no.
 11. **Clave maestra distinta** (prueba técnica, opcional): cambiar `Payments__MasterKey` y reiniciar: intentar activar una conexión ya cargada debe fallar con un mensaje claro en lugar de dejar pasar claves ilegibles. Volver a poner la clave original.
 

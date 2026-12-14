@@ -26,7 +26,7 @@ public class PaymentConnectionsOnlineTests : IDisposable
     public PaymentConnectionsOnlineTests()
     {
         _plain = _env.T.AddBuilding(_env.Company, "Edificio sin Finanzas");
-        _env.Tenant.Role = "CompanyAdmin";
+        _env.Tenant.Role = "SuperAdmin";
         _env.Tenant.CompanyId = _env.Company.Id;
         _env.Tenant.UserId = _env.Admin.Id;
         _env.Tenant.Email = "admin@test.local";
@@ -80,9 +80,9 @@ public class PaymentConnectionsOnlineTests : IDisposable
         Assert.Equal("80012345-6", row.HolderTaxId);
         Assert.Contains(created.Id.ToString(), Text(created));
 
+        // Otro rol ni siquiera recibe la lista: el titular y las claves son solo del SuperAdmin.
         _env.Tenant.Role = "CompanyOperator";
-        var listed = Assert.IsType<OkObjectResult>((await Controller().GetAll(null, default)).Result).Value as PaymentConnectionListDto;
-        Assert.Null(listed!.Items.Single().HolderName);
+        Assert.Equal(403, Assert.IsType<ObjectResult>((await Controller().GetAll(null, default)).Result).StatusCode);
     }
 
     [Fact]
@@ -181,11 +181,11 @@ public class PaymentConnectionsOnlineTests : IDisposable
     [Fact]
     public async Task ElInterruptorDelCobroSeReflejaEnLaLista()
     {
-        Assert.False((Assert.IsType<OkObjectResult>((await Controller().GetAll(null, default)).Result).Value as PaymentConnectionListDto)!.CollectionEnabled);
+        Assert.False((Assert.IsType<OkObjectResult>((await Controller().GetAll(_env.Company.Id, default)).Result).Value as PaymentConnectionListDto)!.CollectionEnabled);
 
         _settings["Payments:CollectionEnabled"] = "true";
 
-        Assert.True((Assert.IsType<OkObjectResult>((await Controller().GetAll(null, default)).Result).Value as PaymentConnectionListDto)!.CollectionEnabled);
+        Assert.True((Assert.IsType<OkObjectResult>((await Controller().GetAll(_env.Company.Id, default)).Result).Value as PaymentConnectionListDto)!.CollectionEnabled);
     }
 
     // ── Edificios de prueba y cuenta por liquidar ────────────────────────────
