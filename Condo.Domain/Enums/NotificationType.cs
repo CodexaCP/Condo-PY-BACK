@@ -48,5 +48,7 @@ public enum NotificationType
     // Un cobro online que el proveedor confirmo pero no se pudo aplicar (el importe cambio, el comprobante ya estaba pagado...): lo resuelve la administracion.
     OnlinePaymentReviewRequired = 44,
     // La emision de facturas al publicar un periodo se detuvo (timbrado agotado o vencido): la administracion debe cargar uno nuevo.
-    InvoiceIssuanceStalled = 45
+    InvoiceIssuanceStalled = 45,
+    // Una factura emitida se anuló (con motivo): se avisa a propietarios y residentes de la unidad; la nueva se emite aparte.
+    InvoiceVoided = 46
 }

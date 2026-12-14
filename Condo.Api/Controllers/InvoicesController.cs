@@ -488,9 +488,9 @@ public class InvoicesController(
         var row = await LoadRowAsync(id, cancellationToken);
         if (row is null) return NotFound();
 
-        // Personal del edificio, o el propietario/residente de la unidad (solo facturas emitidas).
+        // Personal del edificio, o el propietario/residente de la unidad (facturas emitidas y anuladas: el aviso de anulacion la abre).
         var isStaff = await accessScope.CanAccessBuildingAsync(row.BuildingId, cancellationToken);
-        if (!isStaff && !(row.Status == InvoiceStatus.Issued && await IsLinkedToUnitAsync(row.UnitId, cancellationToken)))
+        if (!isStaff && !(row.Status is InvoiceStatus.Issued or InvoiceStatus.Voided && await IsLinkedToUnitAsync(row.UnitId, cancellationToken)))
             return Forbid();
 
         var dto = ToDto(row);
@@ -701,66 +701,141 @@ public class InvoicesController(
             return BadRequest("El motivo de anulación es obligatorio (máximo 500 caracteres).");
         }
 
-        var invoice = await dbContext.Invoices.FirstOrDefaultAsync(x => !x.IsDeleted && x.Id == id, cancellationToken);
-        if (invoice is null) return NotFound();
+        var existing = await dbContext.Invoices.AsNoTracking()
+            .Where(x => !x.IsDeleted && x.Id == id)
+            .Select(x => new { x.BuildingId, x.Status })
+            .FirstOrDefaultAsync(cancellationToken);
+        if (existing is null) return NotFound();
 
-        if (!await accessScope.CanAccessBuildingAsync(invoice.BuildingId, cancellationToken)) return Forbid();
+        if (!await accessScope.CanAccessBuildingAsync(existing.BuildingId, cancellationToken)) return Forbid();
 
-        if (invoice.Status != InvoiceStatus.Issued)
+        if (existing.Status != InvoiceStatus.Issued)
         {
             return Conflict("Solo se puede anular una factura emitida.");
         }
 
-        var beforeSnapshot = new { invoice.Status, invoice.Numero, invoice.NumeroFormateado };
+        var motivo = request.Motivo.Trim();
+        var notIssued = false;
+        var recipients = new List<Guid>();
+        var voidedNumber = string.Empty;
 
-        invoice.Status = InvoiceStatus.Voided;
-        invoice.FechaAnulacionUtc = DateTime.UtcNow;
-        invoice.MotivoAnulacion = request.Motivo.Trim();
-
-        var successor = new Invoice
+        // Anulacion, sucesora, vinculo, auditoria y avisos en una sola transaccion: nunca queda una factura anulada sin sucesora ni sin aviso.
+        var strategy = dbContext.Database.CreateExecutionStrategy();
+        await strategy.ExecuteAsync(async () =>
         {
-            CompanyId = invoice.CompanyId,
-            BuildingId = invoice.BuildingId,
-            UnitId = invoice.UnitId,
-            PaymentId = invoice.PaymentId,
-            ExpensePeriodId = invoice.ExpensePeriodId,
-            Kind = invoice.Kind,
-            OwnerPaymentId = invoice.OwnerPaymentId,
-            Status = InvoiceStatus.Draft,
-            MontoTotal = invoice.MontoTotal,
-            DetalleSnapshotJson = invoice.DetalleSnapshotJson,
-            CreatedByUserId = tenantContext.UserId
-        };
+            dbContext.ChangeTracker.Clear();
+            notIssued = false;
+            recipients = new List<Guid>();
 
-        // La sucesora cubre los mismos cargos: asi la emision automatica no los vuelve a facturar y el pago sigue ligado a ellos.
-        var voidedCharges = await dbContext.InvoiceCharges.AsNoTracking()
-            .Where(x => !x.IsDeleted && x.InvoiceId == invoice.Id)
-            .ToListAsync(cancellationToken);
-        foreach (var link in voidedCharges)
-            successor.Charges.Add(new InvoiceCharge { CompanyId = link.CompanyId, ExpenseChargeId = link.ExpenseChargeId, Amount = link.Amount });
+            await using var transaction = await dbContext.Database.BeginTransactionAsync(cancellationToken);
 
-        dbContext.Invoices.Add(successor);
-        await dbContext.SaveChangesAsync(cancellationToken);
+            var invoice = await dbContext.Invoices.FirstAsync(x => x.Id == id, cancellationToken);
+            if (invoice.Status != InvoiceStatus.Issued)
+            {
+                await transaction.RollbackAsync(cancellationToken);
+                notIssued = true;
+                return;
+            }
 
-        invoice.ReemplazadaPorInvoiceId = successor.Id;
-        await dbContext.SaveChangesAsync(cancellationToken);
+            var beforeSnapshot = new { invoice.Status, invoice.Numero, invoice.NumeroFormateado };
 
-        dbContext.InvoiceAuditLogs.Add(new InvoiceAuditLog
-        {
-            CompanyId = invoice.CompanyId,
-            InvoiceId = invoice.Id,
-            InvoiceSeriesId = invoice.InvoiceSeriesId,
-            Action = InvoiceAuditAction.Voided,
-            UserId = tenantContext.UserId,
-            TimestampUtc = DateTime.UtcNow,
-            DatosAntesJson = JsonSerializer.Serialize(beforeSnapshot),
-            DatosDespuesJson = JsonSerializer.Serialize(new { invoice.Status, invoice.MotivoAnulacion, SuccessorId = successor.Id }),
-            Detalle = $"Factura {invoice.NumeroFormateado} anulada. Motivo: {invoice.MotivoAnulacion}. Sucesora: {successor.Id}."
+            invoice.Status = InvoiceStatus.Voided;
+            invoice.FechaAnulacionUtc = DateTime.UtcNow;
+            invoice.MotivoAnulacion = motivo;
+            voidedNumber = invoice.NumeroFormateado ?? string.Empty;
+
+            var successor = new Invoice
+            {
+                CompanyId = invoice.CompanyId,
+                BuildingId = invoice.BuildingId,
+                UnitId = invoice.UnitId,
+                PaymentId = invoice.PaymentId,
+                ExpensePeriodId = invoice.ExpensePeriodId,
+                Kind = invoice.Kind,
+                OwnerPaymentId = invoice.OwnerPaymentId,
+                Status = InvoiceStatus.Draft,
+                MontoTotal = invoice.MontoTotal,
+                DetalleSnapshotJson = invoice.DetalleSnapshotJson,
+                CreatedByUserId = tenantContext.UserId
+            };
+
+            // La sucesora cubre los mismos cargos: asi la emision automatica no los vuelve a facturar y el pago sigue ligado a ellos.
+            var voidedCharges = await dbContext.InvoiceCharges.AsNoTracking()
+                .Where(x => !x.IsDeleted && x.InvoiceId == invoice.Id)
+                .ToListAsync(cancellationToken);
+            foreach (var link in voidedCharges)
+                successor.Charges.Add(new InvoiceCharge { CompanyId = link.CompanyId, ExpenseChargeId = link.ExpenseChargeId, Amount = link.Amount });
+
+            dbContext.Invoices.Add(successor);
+            await dbContext.SaveChangesAsync(cancellationToken);
+
+            invoice.ReemplazadaPorInvoiceId = successor.Id;
+
+            dbContext.InvoiceAuditLogs.Add(new InvoiceAuditLog
+            {
+                CompanyId = invoice.CompanyId,
+                InvoiceId = invoice.Id,
+                InvoiceSeriesId = invoice.InvoiceSeriesId,
+                Action = InvoiceAuditAction.Voided,
+                UserId = tenantContext.UserId,
+                TimestampUtc = DateTime.UtcNow,
+                DatosAntesJson = JsonSerializer.Serialize(beforeSnapshot),
+                DatosDespuesJson = JsonSerializer.Serialize(new { invoice.Status, invoice.MotivoAnulacion, SuccessorId = successor.Id }),
+                Detalle = $"Factura {invoice.NumeroFormateado} anulada. Motivo: {invoice.MotivoAnulacion}. Sucesora: {successor.Id}."
+            });
+
+            // Aviso a los propietarios y residentes vigentes de la unidad (no al cliente guardado en la factura).
+            recipients = await ResolveUnitRecipientsAsync(invoice.UnitId, cancellationToken);
+            foreach (var recipient in recipients)
+            {
+                dbContext.Notifications.Add(new Notification
+                {
+                    CompanyId = invoice.CompanyId, RecipientId = recipient, Type = NotificationType.InvoiceVoided,
+                    Title = VoidedNoticeTitle, Body = VoidedNoticeBody(voidedNumber, motivo),
+                    EntityType = "Invoice", EntityId = invoice.Id
+                });
+            }
+
+            await dbContext.SaveChangesAsync(cancellationToken);
+            await transaction.CommitAsync(cancellationToken);
         });
-        await dbContext.SaveChangesAsync(cancellationToken);
 
-        var row = await LoadRowAsync(invoice.Id, cancellationToken);
+        if (notIssued) return Conflict("Solo se puede anular una factura emitida.");
+
+        if (recipients.Count > 0)
+        {
+            try
+            {
+                await pushDispatcher.NotifyUsersAsync(recipients, VoidedNoticeTitle, VoidedNoticeBody(voidedNumber, motivo), "Invoice", id, cancellationToken);
+            }
+            catch (Exception)
+            {
+                // La anulacion ya quedo confirmada; un fallo del push no la deshace (el aviso queda en la campana).
+            }
+        }
+
+        var row = await LoadRowAsync(id, cancellationToken);
         return Ok(ToDto(row!));
+    }
+
+    private const string VoidedNoticeTitle = "Tu factura fue anulada";
+
+    private static string VoidedNoticeBody(string numero, string motivo) =>
+        $"La factura {numero} fue anulada. Motivo: {motivo}. Se emitirá una factura nueva en su reemplazo.";
+
+    // Propietarios y residentes vigentes de la unidad (con usuario de la app), sin repetir.
+    private async Task<List<Guid>> ResolveUnitRecipientsAsync(Guid unitId, CancellationToken cancellationToken)
+    {
+        var owners = await dbContext.UnitOwners.AsNoTracking()
+            .Where(x => !x.IsDeleted && x.UnitId == unitId)
+            .Select(x => x.OwnerId)
+            .ToListAsync(cancellationToken);
+        var residents = await dbContext.UnitResidents.AsNoTracking()
+            .Where(x => !x.IsDeleted && x.EndDate == null && x.UnitId == unitId
+                        && x.Resident != null && x.Resident.ApplicationUserId != null)
+            .Select(x => x.Resident!.ApplicationUserId!.Value)
+            .ToListAsync(cancellationToken);
+        return owners.Concat(residents).Distinct().ToList();
     }
 
     private async Task<bool> IsLinkedToUnitAsync(Guid unitId, CancellationToken cancellationToken)
@@ -790,16 +865,7 @@ public class InvoicesController(
         // Factura sin pago (emitida desde la liquidacion): el aviso va a los propietarios y residentes de la unidad.
         if (invoice.PaymentId is null && invoice.OwnerPaymentId is null)
         {
-            var unitUsers = await dbContext.UnitOwners.AsNoTracking()
-                .Where(x => !x.IsDeleted && x.UnitId == invoice.UnitId)
-                .Select(x => x.OwnerId)
-                .ToListAsync(cancellationToken);
-            var residentUsers = await dbContext.UnitResidents.AsNoTracking()
-                .Where(x => !x.IsDeleted && x.EndDate == null && x.UnitId == invoice.UnitId
-                            && x.Resident != null && x.Resident.ApplicationUserId != null)
-                .Select(x => x.Resident!.ApplicationUserId!.Value)
-                .ToListAsync(cancellationToken);
-            var recipients = unitUsers.Concat(residentUsers).Distinct().ToList();
+            var recipients = await ResolveUnitRecipientsAsync(invoice.UnitId, cancellationToken);
             if (recipients.Count == 0) return;
 
             const string invoiceTitle = "Tu factura fue emitida";
