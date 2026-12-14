@@ -1,4 +1,4 @@
-using System.Diagnostics;
+﻿using System.Diagnostics;
 using Condo.Api.Controllers;
 using Condo.Api.Services;
 using Condo.Application.Models;
@@ -427,26 +427,118 @@ public class InvoiceIssuanceTests(ITestOutputHelper output) : IDisposable
     }
 
     [Fact]
-    public async Task DespublicarAnulaTodasLasFacturasDelPeriodoYDejaAuditoria()
+    public async Task DespublicarPasaLasFacturasAAnuladasPorReversionYLiberaSusNumeros()
     {
-        AddSeries();
+        var series = AddSeries();
         var (period, _) = ArrangeApproved(6);
         await PublishAsync(period.Id);
         Assert.Equal(6, PeriodInvoices(period.Id).Count(f => f.Status == InvoiceStatus.Issued));
+        Assert.Equal(6, _env.T.NewContext().InvoiceSeries.Single(x => x.Id == series.Id).CorrelativoActual);
 
         _env.Tenant.Role = "SuperAdmin";
         var result = await UnpublishAsync(period.Id, "Error de carga");
 
         Assert.True(result is null or OkObjectResult);
         var facturas = PeriodInvoices(period.Id);
-        Assert.Equal(6, facturas.Count);
+        Assert.Equal(6, facturas.Count);   // la fila se conserva: una factura nunca se borra
         Assert.All(facturas, f =>
         {
-            Assert.Equal(InvoiceStatus.Voided, f.Status);
+            Assert.Equal(InvoiceStatus.Reverted, f.Status);   // no es una anulacion contable
             Assert.Contains("Error de carga", f.MotivoAnulacion);
+            Assert.False(f.IsDeleted);
         });
-        Assert.Equal(6, _env.T.NewContext().InvoiceAuditLogs.Count(x => x.Action == InvoiceAuditAction.Voided));
+        Assert.Equal(6, _env.T.NewContext().InvoiceAuditLogs.Count(x => x.Action == InvoiceAuditAction.Reverted));
+        Assert.Equal(0, _env.T.NewContext().InvoiceAuditLogs.Count(x => x.Action == InvoiceAuditAction.Voided));
         Assert.Equal(ExpensePeriodStatus.Draft, Reload(period.Id).Status);
+
+        // Los numeros se devolvieron al timbrado: el correlativo vuelve a 0 y el numero 1 se puede emitir de nuevo.
+        using var db = _env.T.NewContext();
+        Assert.Equal(0, db.InvoiceSeries.Single(x => x.Id == series.Id).CorrelativoActual);
+        var otra = new Invoice
+        {
+            CompanyId = _env.Company.Id, BuildingId = _env.Building.Id, UnitId = facturas[0].UnitId, ExpensePeriodId = period.Id,
+            InvoiceSeriesId = series.Id, Status = InvoiceStatus.Issued, Numero = 1, NumeroFormateado = "001-001-0000001",
+            MontoTotal = 10m, FechaEmisionUtc = DateTime.UtcNow
+        };
+        db.Invoices.Add(otra);
+        db.SaveChanges();   // no choca con la revertida que tenia el numero 1
+    }
+
+    [Fact]
+    public async Task DespublicarNoRetrocedeElCorrelativoSiOtraFacturaSeEmitioDespues()
+    {
+        var series = AddSeries();
+        var (period, _) = ArrangeApproved(3);
+        await PublishAsync(period.Id);
+        _env.T.Db.InvoiceSeries.Where(x => x.Id == series.Id).ExecuteUpdate(s => s.SetProperty(x => x.CorrelativoActual, 4L));
+
+        _env.Tenant.Role = "SuperAdmin";
+        await UnpublishAsync(period.Id, "Error de carga");
+
+        Assert.All(PeriodInvoices(period.Id), f => Assert.Equal(InvoiceStatus.Reverted, f.Status));
+        Assert.Equal(4, _env.T.NewContext().InvoiceSeries.Single(x => x.Id == series.Id).CorrelativoActual);
+    }
+
+    // ── Una factura nunca se elimina y solo cambia de estado por el ciclo permitido ──
+
+    private Invoice SavedInvoice(InvoiceStatus status)
+    {
+        var unit = _env.T.AddUnit(_env.Building, $"X{Guid.NewGuid().ToString()[..4]}");
+        var invoice = new Invoice
+        {
+            CompanyId = _env.Company.Id, BuildingId = _env.Building.Id, UnitId = unit.Id, Status = status,
+            Numero = status == InvoiceStatus.Draft ? null : 1, MontoTotal = 10m
+        };
+        _env.T.Db.Invoices.Add(invoice);
+        _env.T.Db.SaveChanges();
+        return invoice;
+    }
+
+    [Fact]
+    public void UnaFacturaNoSePuedeEliminarNiMarcarComoBorrada()
+    {
+        var invoice = SavedInvoice(InvoiceStatus.Issued);
+
+        _env.T.Db.Invoices.Remove(invoice);
+        Assert.Throws<InvalidOperationException>(() => _env.T.Db.SaveChanges());
+
+        using var db = _env.T.NewContext();
+        var tracked = db.Invoices.Single(x => x.Id == invoice.Id);
+        tracked.IsDeleted = true;
+        Assert.Throws<InvalidOperationException>(() => db.SaveChanges());
+    }
+
+    [Fact]
+    public void LosCargosYLaBitacoraDeUnaFacturaNoSeBorran()
+    {
+        var invoice = SavedInvoice(InvoiceStatus.Issued);
+        var audit = new InvoiceAuditLog { CompanyId = _env.Company.Id, InvoiceId = invoice.Id, Action = InvoiceAuditAction.Issued, TimestampUtc = DateTime.UtcNow };
+        _env.T.Db.InvoiceAuditLogs.Add(audit);
+        _env.T.Db.SaveChanges();
+
+        _env.T.Db.InvoiceAuditLogs.Remove(audit);
+        Assert.Throws<InvalidOperationException>(() => _env.T.Db.SaveChanges());
+    }
+
+    [Theory]
+    [InlineData(InvoiceStatus.Draft, InvoiceStatus.Issued, true)]
+    [InlineData(InvoiceStatus.Draft, InvoiceStatus.Reverted, true)]
+    [InlineData(InvoiceStatus.Issued, InvoiceStatus.Voided, true)]
+    [InlineData(InvoiceStatus.Issued, InvoiceStatus.Reverted, true)]
+    [InlineData(InvoiceStatus.Draft, InvoiceStatus.Voided, false)]
+    [InlineData(InvoiceStatus.Issued, InvoiceStatus.Draft, false)]
+    [InlineData(InvoiceStatus.Voided, InvoiceStatus.Issued, false)]
+    [InlineData(InvoiceStatus.Voided, InvoiceStatus.Reverted, false)]
+    [InlineData(InvoiceStatus.Reverted, InvoiceStatus.Issued, false)]
+    [InlineData(InvoiceStatus.Reverted, InvoiceStatus.Voided, false)]
+    public void ElEstadoDeLaFacturaSoloCambiaPorElCicloPermitido(InvoiceStatus from, InvoiceStatus to, bool allowed)
+    {
+        var invoice = SavedInvoice(from);
+        using var db = _env.T.NewContext();
+        db.Invoices.Single(x => x.Id == invoice.Id).Status = to;
+
+        if (allowed) db.SaveChanges();
+        else Assert.Throws<InvalidOperationException>(() => db.SaveChanges());
     }
 
     [Fact]

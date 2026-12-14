@@ -27,6 +27,7 @@ Antes de una tarea leé `PROJECT_MEMORY.md` (decisiones y estado). Detalle ampli
 - Liquidación: Operador carga, BuildingManager (o SuperAdmin) aprueba, CompanyAdmin publica; publicar emite las facturas por unidad en lotes (`InvoiceIssuanceService`, `PeriodPublicationWorker`, estado `Issuing`). Propietarios solo ven lo publicado.
 - Libro Diario inmutable (triggers): se corrige con contraasiento.
 - Meses cerrados: no se agregan ni modifican gastos o ingresos (`FinancePeriodGuard`).
+- Facturas: nunca se eliminan (ni SuperAdmin; guarda en `CondoDbContext` + triggers `InvoiceProtection`). Ciclo en `InvoiceStatusRules`: Borrador → Emitida → Anulada (motivo; número consumido) o Anulada por reversión (`Reverted`: despublicar sin pagos; número reutilizable).
 
 ## Convenciones
 

@@ -35,7 +35,8 @@ public sealed class InvoiceIssuanceService(ICondoDbContext dbContext, ILogger<In
             .ToListAsync(ct);
 
         var alreadyInvoiced = dbContext.InvoiceCharges.AsNoTracking()
-            .Where(ic => !ic.IsDeleted && ic.Invoice != null && !ic.Invoice.IsDeleted && ic.Invoice.Status != InvoiceStatus.Voided)
+            .Where(ic => !ic.IsDeleted && ic.Invoice != null && !ic.Invoice.IsDeleted
+                         && ic.Invoice.Status != InvoiceStatus.Voided && ic.Invoice.Status != InvoiceStatus.Reverted)
             .Select(ic => ic.ExpenseChargeId);
 
         var query = dbContext.ExpenseCharges.AsNoTracking()
@@ -133,6 +134,45 @@ public sealed class InvoiceIssuanceService(ICondoDbContext dbContext, ILogger<In
         return (IssueResult.Issued, invoiceId);
     }
 
+    /// <summary>
+    /// Devuelve al timbrado los numeros de facturas que se acaban de pasar a "anulada por reversion" (despublicar el periodo), para
+    /// que se vuelvan a usar. Solo se retrocede si esos numeros son la cola del timbrado y consecutivos, y la comparacion con el
+    /// correlativo es atomica: si otra factura se emitio despues, no se toca nada. Devuelve cuantos numeros NO se pudieron liberar
+    /// (quedan en la factura revertida, sin reutilizar). Llamar despues de guardar la reversion.
+    /// </summary>
+    public async Task<int> ReleaseNumbersAsync(IEnumerable<Invoice> reverted, CancellationToken ct)
+    {
+        var notReleased = 0;
+        var groups = reverted
+            .Where(x => x.InvoiceSeriesId.HasValue && x.Numero.HasValue)
+            .GroupBy(x => x.InvoiceSeriesId!.Value);
+
+        foreach (var group in groups)
+        {
+            var numbers = group.Select(x => x.Numero!.Value).Distinct().OrderBy(x => x).ToList();
+            var min = numbers[0];
+            var max = numbers[^1];
+            var consecutive = numbers.Count == max - min + 1;
+
+            var rows = 0;
+            if (consecutive)
+            {
+                var seriesId = group.Key;
+                rows = await dbContext.InvoiceSeries
+                    .Where(x => x.Id == seriesId && x.CorrelativoActual == max)
+                    .ExecuteUpdateAsync(s => s.SetProperty(x => x.CorrelativoActual, min - 1), ct);
+            }
+
+            if (rows == 0)
+            {
+                notReleased += numbers.Count;
+                logger.LogWarning("No se pudieron liberar {Count} numeros del timbrado {SeriesId} al revertir la publicacion.", numbers.Count, group.Key);
+            }
+        }
+
+        return notReleased;
+    }
+
     public enum IssueResult { Issued, AlreadyIssued, NothingToInvoice, SeriesExhausted }
 
     private async Task<IssueResult> IssueForUnitAsync(
@@ -158,7 +198,7 @@ public sealed class InvoiceIssuanceService(ICondoDbContext dbContext, ILogger<In
             var chargeIds = charges.Select(c => c.Id).ToList();
             var taken = await dbContext.InvoiceCharges.AsNoTracking().AnyAsync(ic =>
                 !ic.IsDeleted && chargeIds.Contains(ic.ExpenseChargeId) && ic.Invoice != null && !ic.Invoice.IsDeleted
-                && ic.Invoice.Status != InvoiceStatus.Voided, ct);
+                && ic.Invoice.Status != InvoiceStatus.Voided && ic.Invoice.Status != InvoiceStatus.Reverted, ct);
             if (taken)
             {
                 await transaction.RollbackAsync(ct);

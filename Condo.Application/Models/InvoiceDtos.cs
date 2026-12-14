@@ -216,9 +216,12 @@ public class InvoiceLedgerSummaryDto
     public int DraftCount { get; set; }
     public int IssuedCount { get; set; }
     public int VoidedCount { get; set; }
+    // Anuladas por reversion (periodo despublicado): aparte de las anuladas con motivo.
+    public int ReversedCount { get; set; }
     public decimal DraftAmount { get; set; }
     public decimal IssuedAmount { get; set; }
     public decimal VoidedAmount { get; set; }
+    public decimal ReversedAmount { get; set; }
 }
 
 public class InvoiceLedgerDto

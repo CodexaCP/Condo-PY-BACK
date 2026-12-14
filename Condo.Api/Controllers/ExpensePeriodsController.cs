@@ -1094,15 +1094,17 @@ public class ExpensePeriodsController(
             charge.IsDeleted = true;
         }
 
-        // Las facturas emitidas al publicar se anulan (con motivo y auditoria). Los numeros usados quedan registrados como anulados.
+        // Despublicar (error humano, sin pagos) no es una anulacion contable: las facturas del periodo quedan "anuladas por reversion"
+        // (la fila se conserva, con motivo y auditoria) y sus numeros se devuelven al timbrado para volver a usarse.
         var now = DateTime.UtcNow;
         var periodInvoices = await dbContext.Invoices
-            .Where(x => !x.IsDeleted && x.ExpensePeriodId == id && x.PaymentId == null && x.Status != InvoiceStatus.Voided)
+            .Where(x => !x.IsDeleted && x.ExpensePeriodId == id && x.PaymentId == null
+                        && x.Status != InvoiceStatus.Voided && x.Status != InvoiceStatus.Reverted)
             .ToListAsync(cancellationToken);
         foreach (var invoice in periodInvoices)
         {
             var wasIssued = invoice.Status == InvoiceStatus.Issued;
-            invoice.Status = InvoiceStatus.Voided;
+            invoice.Status = InvoiceStatus.Reverted;
             invoice.FechaAnulacionUtc = now;
             invoice.MotivoAnulacion = $"Publicación del período {period.Name} deshecha: {reason}";
             if (invoice.MotivoAnulacion.Length > 500) invoice.MotivoAnulacion = invoice.MotivoAnulacion[..500];
@@ -1111,13 +1113,13 @@ public class ExpensePeriodsController(
                 CompanyId = invoice.CompanyId,
                 InvoiceId = invoice.Id,
                 InvoiceSeriesId = invoice.InvoiceSeriesId,
-                Action = InvoiceAuditAction.Voided,
+                Action = InvoiceAuditAction.Reverted,
                 UserId = tenantContext.UserId,
                 TimestampUtc = now,
                 DatosDespuesJson = System.Text.Json.JsonSerializer.Serialize(new { invoice.Status, invoice.MotivoAnulacion }),
                 Detalle = wasIssued
-                    ? $"Factura {invoice.NumeroFormateado} anulada: se deshizo la publicación de {period.Name}."
-                    : "Borrador descartado: se deshizo la publicación del período."
+                    ? $"Factura {invoice.NumeroFormateado} anulada por reversión: se deshizo la publicación de {period.Name}."
+                    : "Borrador descartado por reversión: se deshizo la publicación del período."
             });
         }
 
@@ -1158,6 +1160,7 @@ public class ExpensePeriodsController(
         }
 
         await dbContext.SaveChangesAsync(cancellationToken);
+        await invoiceIssuance.ReleaseNumbersAsync(periodInvoices.Where(x => x.Numero.HasValue), cancellationToken);
         await pushDispatcher.NotifyUsersAsync(recipientIds, unpublishedTitle, unpublishedBody, "ExpensePeriod", period.Id, cancellationToken);
         return Ok(await BuildSettlementSummaryAsync(period, cancellationToken));
     }
@@ -2087,7 +2090,9 @@ public class ExpensePeriodsController(
             || await dbContext.BuildingIncomes.AnyAsync(x => !x.IsDeleted && x.ExpensePeriodId == expensePeriodId, cancellationToken)
             || await dbContext.ExpenseCharges.AnyAsync(x => !x.IsDeleted && x.ExpensePeriodId == expensePeriodId, cancellationToken)
             || await dbContext.Payments.AnyAsync(x => !x.IsDeleted && x.ExpensePeriodId == expensePeriodId, cancellationToken)
-            || await dbContext.ExpenseSettlements.AnyAsync(x => !x.IsDeleted && x.ExpensePeriodId == expensePeriodId, cancellationToken);
+            || await dbContext.ExpenseSettlements.AnyAsync(x => !x.IsDeleted && x.ExpensePeriodId == expensePeriodId, cancellationToken)
+            // Una factura nunca se elimina: un periodo con facturas (aun anuladas) no se puede borrar.
+            || await dbContext.Invoices.AnyAsync(x => x.ExpensePeriodId == expensePeriodId, cancellationToken);
     }
 
     private static string ResolveName(ExpensePeriodUpsertRequest request) =>

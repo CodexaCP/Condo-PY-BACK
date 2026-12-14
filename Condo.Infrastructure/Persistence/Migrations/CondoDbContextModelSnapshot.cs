@@ -3167,15 +3167,22 @@ namespace Condo.Infrastructure.Persistence.Migrations
 
                     b.HasIndex("InvoiceSeriesId", "Numero")
                         .IsUnique()
-                        .HasFilter("[Numero] IS NOT NULL");
+                        .HasFilter("[Numero] IS NOT NULL AND [Status] <> 'Reverted'");
 
                     b.HasIndex("UnitId", "ExpensePeriodId")
                         .IsUnique()
-                        .HasFilter("[IsDeleted] = 0 AND [PaymentId] IS NULL AND [Kind] = 'Period' AND [Status] <> 'Voided'");
+                        .HasFilter("[IsDeleted] = 0 AND [PaymentId] IS NULL AND [Kind] = 'Period' AND [Status] NOT IN ('Voided', 'Reverted')");
 
                     b.HasIndex("CompanyId", "Status", "CreatedAtUtc");
 
-                    b.ToTable("Invoices");
+                    b.ToTable("Invoices", t =>
+                        {
+                            t.HasTrigger("TR_Invoices_NoDelete");
+
+                            t.HasTrigger("TR_Invoices_Protected");
+                        });
+
+                    b.HasAnnotation("SqlServer:UseSqlOutputClause", false);
                 });
 
             modelBuilder.Entity("Condo.Domain.Entities.InvoiceAuditLog", b =>
@@ -3231,7 +3238,14 @@ namespace Condo.Infrastructure.Persistence.Migrations
 
                     b.HasIndex("InvoiceId", "TimestampUtc");
 
-                    b.ToTable("InvoiceAuditLogs");
+                    b.ToTable("InvoiceAuditLogs", t =>
+                        {
+                            t.HasTrigger("TR_InvoiceAuditLogs_NoDelete");
+
+                            t.HasTrigger("TR_InvoiceAuditLogs_NoUpdate");
+                        });
+
+                    b.HasAnnotation("SqlServer:UseSqlOutputClause", false);
                 });
 
             modelBuilder.Entity("Condo.Domain.Entities.InvoiceCharge", b =>
@@ -3267,7 +3281,12 @@ namespace Condo.Infrastructure.Persistence.Migrations
 
                     b.HasIndex("InvoiceId");
 
-                    b.ToTable("InvoiceCharges");
+                    b.ToTable("InvoiceCharges", t =>
+                        {
+                            t.HasTrigger("TR_InvoiceCharges_NoDelete");
+                        });
+
+                    b.HasAnnotation("SqlServer:UseSqlOutputClause", false);
                 });
 
             modelBuilder.Entity("Condo.Domain.Entities.InvoiceSeries", b =>

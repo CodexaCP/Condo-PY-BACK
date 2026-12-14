@@ -226,7 +226,8 @@ public class PaymentsController(ICondoDbContext dbContext, IAccessScopeService a
             return Conflict("Este pago proviene de un pago de propietario: se revierte desde Pagos › Hechos por el sistema, o con una nota de crédito.");
 
         var hasInvoice = await dbContext.Invoices.AnyAsync(
-            i => !i.IsDeleted && i.PaymentId == entity.Id && i.Status != InvoiceStatus.Voided, cancellationToken);
+            i => !i.IsDeleted && i.PaymentId == entity.Id
+                 && i.Status != InvoiceStatus.Voided && i.Status != InvoiceStatus.Reverted, cancellationToken);
         if (hasInvoice)
             return Conflict("Este pago tiene una factura vigente. Anule la factura antes de revertir el pago.");
 

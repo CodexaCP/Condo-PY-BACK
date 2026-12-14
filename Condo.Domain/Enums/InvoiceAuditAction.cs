@@ -8,5 +8,6 @@ public enum InvoiceAuditAction
     Issued = 4,
     Voided = 5,
     Printed = 6,
-    ClientRefreshed = 7
+    ClientRefreshed = 7,
+    Reverted = 8
 }

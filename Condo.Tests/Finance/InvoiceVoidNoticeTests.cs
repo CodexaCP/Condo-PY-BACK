@@ -1,4 +1,4 @@
-using Condo.Api.Controllers;
+﻿using Condo.Api.Controllers;
 using Condo.Api.Services;
 using Condo.Application.Models;
 using Condo.Domain.Entities;
@@ -162,5 +162,15 @@ public class InvoiceVoidNoticeTests
         var result = await s.Controller.Void(s.Invoice.Id, new VoidInvoiceRequest { Motivo = "  " }, CancellationToken.None);
 
         Assert.IsType<BadRequestObjectResult>(result.Result);
+    }
+
+    [Fact]
+    public void El_borrador_ya_no_se_crea_a_mano()
+    {
+        using var s = new Scenario();
+
+        var result = s.Controller.CreateDraft(new CreateInvoiceDraftRequest { PaymentId = Guid.NewGuid() });
+
+        Assert.IsType<ConflictObjectResult>(result.Result);
     }
 }

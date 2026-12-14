@@ -959,7 +959,7 @@ public class OwnerPaymentsController(
             return Conflict("Este pago usó saldo a favor del propietario, por lo que no se puede revertir desde aquí. Consulte con el administrador del sistema.");
 
         var invoices = await dbContext.Invoices
-            .Where(i => !i.IsDeleted && i.Status != InvoiceStatus.Voided
+            .Where(i => !i.IsDeleted && i.Status != InvoiceStatus.Voided && i.Status != InvoiceStatus.Reverted
                         && (i.OwnerPaymentId == payment.Id || (i.PaymentId != null && paymentIds.Contains(i.PaymentId.Value))))
             .ToListAsync(ct);
         if (invoices.Any(i => i.Status == InvoiceStatus.Issued))
@@ -970,14 +970,14 @@ public class OwnerPaymentsController(
         // Los borradores todavia no tienen numero ni timbrado: se descartan.
         foreach (var draft in invoices)
         {
-            draft.Status = InvoiceStatus.Voided;
+            draft.Status = InvoiceStatus.Reverted;
             draft.FechaAnulacionUtc = now;
             draft.MotivoAnulacion = $"Pago {payment.Reference} revertido: {reason}";
             dbContext.InvoiceAuditLogs.Add(new InvoiceAuditLog
             {
                 CompanyId = draft.CompanyId,
                 InvoiceId = draft.Id,
-                Action = InvoiceAuditAction.Voided,
+                Action = InvoiceAuditAction.Reverted,
                 UserId = tenantContext.UserId,
                 TimestampUtc = now,
                 DatosAntesJson = System.Text.Json.JsonSerializer.Serialize(new { Status = InvoiceStatus.Draft }),

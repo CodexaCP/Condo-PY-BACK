@@ -119,7 +119,8 @@ public class InvoicesController(
         var unbilledQuery = paymentQuery.Where(p => !dbContext.Invoices.Any(inv => !inv.IsDeleted
             && (inv.PaymentId == p.Id
                 || (inv.PaymentId == null && inv.UnitId == p.UnitId && inv.ExpensePeriodId == p.ExpensePeriodId
-                    && inv.Kind == InvoiceKind.Period && inv.Status != InvoiceStatus.Voided))));
+                    && inv.Kind == InvoiceKind.Period
+                    && inv.Status != InvoiceStatus.Voided && inv.Status != InvoiceStatus.Reverted))));
         if (from.HasValue) unbilledQuery = unbilledQuery.Where(p => p.PaymentDate >= from.Value);
         if (to.HasValue) unbilledQuery = unbilledQuery.Where(p => p.PaymentDate <= to.Value);
         if (!string.IsNullOrWhiteSpace(search))
@@ -228,11 +229,13 @@ public class InvoicesController(
             DraftCount = byStatus.Where(x => x.Status == InvoiceStatus.Draft).Sum(x => x.Count),
             IssuedCount = byStatus.Where(x => x.Status == InvoiceStatus.Issued).Sum(x => x.Count),
             VoidedCount = byStatus.Where(x => x.Status == InvoiceStatus.Voided).Sum(x => x.Count),
+            ReversedCount = byStatus.Where(x => x.Status == InvoiceStatus.Reverted).Sum(x => x.Count),
             DraftAmount = byStatus.Where(x => x.Status == InvoiceStatus.Draft).Sum(x => x.Amount),
             IssuedAmount = byStatus.Where(x => x.Status == InvoiceStatus.Issued).Sum(x => x.Amount),
-            VoidedAmount = byStatus.Where(x => x.Status == InvoiceStatus.Voided).Sum(x => x.Amount)
+            VoidedAmount = byStatus.Where(x => x.Status == InvoiceStatus.Voided).Sum(x => x.Amount),
+            ReversedAmount = byStatus.Where(x => x.Status == InvoiceStatus.Reverted).Sum(x => x.Amount)
         };
-        var totalCount = summary.DraftCount + summary.IssuedCount + summary.VoidedCount;
+        var totalCount = summary.DraftCount + summary.IssuedCount + summary.VoidedCount + summary.ReversedCount;
 
         var descending = !string.Equals(q.SortDir, "asc", StringComparison.OrdinalIgnoreCase);
         IOrderedQueryable<Invoice> ordered = (q.SortBy?.ToLowerInvariant()) switch
@@ -365,84 +368,10 @@ public class InvoicesController(
         return Ok(ToDto(row));
     }
 
+    // Cerrada: el borrador ya no se crea a mano. Una factura nace Emitida al publicar el periodo; el unico Borrador es la sucesora de una anulacion.
     [HttpPost("draft")]
-    public async Task<ActionResult<InvoiceDto>> CreateDraft([FromBody] CreateInvoiceDraftRequest request, CancellationToken cancellationToken)
-    {
-        if (!CanManageInvoices()) return Forbid();
-
-        if (request.PaymentId == Guid.Empty)
-        {
-            return BadRequest("El pago es obligatorio.");
-        }
-
-        var payment = await dbContext.Payments
-            .AsNoTracking()
-            .Include(x => x.Unit)
-            .FirstOrDefaultAsync(x => !x.IsDeleted && x.Id == request.PaymentId, cancellationToken);
-
-        if (payment is null) return BadRequest("El pago no existe.");
-        if (payment.IsReversed) return BadRequest("No se puede facturar un pago revertido.");
-        if (payment.Unit is null) return BadRequest("El pago no tiene una unidad válida.");
-
-        if (!await accessScope.CanAccessBuildingAsync(payment.Unit.BuildingId, cancellationToken)) return Forbid();
-
-        var alreadyInvoiced = await dbContext.Invoices.AnyAsync(x =>
-            !x.IsDeleted && x.PaymentId == request.PaymentId && x.Status != InvoiceStatus.Voided, cancellationToken);
-
-        if (alreadyInvoiced)
-        {
-            return Conflict("Este pago ya tiene una factura vigente (borrador o emitida).");
-        }
-
-        var periodInvoiced = await dbContext.Invoices.AnyAsync(x =>
-            !x.IsDeleted && x.PaymentId == null && x.UnitId == payment.UnitId && x.ExpensePeriodId == payment.ExpensePeriodId
-            && x.Kind == InvoiceKind.Period && x.Status != InvoiceStatus.Voided, cancellationToken);
-        if (periodInvoiced)
-        {
-            return Conflict("El período de esta unidad ya tiene su factura, emitida al publicar la liquidación. No hace falta otra por el pago.");
-        }
-
-        var allocations = await dbContext.PaymentAllocations
-            .AsNoTracking()
-            .Where(a => !a.IsDeleted && a.PaymentId == request.PaymentId)
-            .Select(a => new InvoiceLineDto
-            {
-                Concepto = a.Charge != null ? a.Charge.Concept : "Cargo",
-                ChargeType = a.Charge != null ? a.Charge.ChargeType : (ExpenseChargeType?)null,
-                Monto = a.AllocatedAmount
-            })
-            .ToListAsync(cancellationToken);
-
-        var allocatedTotal = allocations.Sum(a => a.Monto);
-        var remainder = payment.Amount - allocatedTotal;
-        if (remainder > 0.01m)
-        {
-            allocations.Add(new InvoiceLineDto { Concepto = "Saldo a cuenta / crédito", Monto = remainder });
-        }
-
-        var entity = new Invoice
-        {
-            CompanyId = payment.CompanyId,
-            BuildingId = payment.Unit.BuildingId,
-            UnitId = payment.UnitId,
-            PaymentId = payment.Id,
-            ExpensePeriodId = payment.ExpensePeriodId,
-            Status = InvoiceStatus.Draft,
-            MontoTotal = payment.Amount,
-            DetalleSnapshotJson = JsonSerializer.Serialize(allocations),
-            CreatedByUserId = tenantContext.UserId
-        };
-
-        dbContext.Invoices.Add(entity);
-        await dbContext.SaveChangesAsync(cancellationToken);
-
-        await LogAsync(entity.Id, entity.CompanyId, InvoiceAuditAction.DraftCreated, before: null,
-            after: new { entity.Id, entity.PaymentId, entity.MontoTotal, entity.Status },
-            detalle: $"Borrador creado a partir del pago {entity.PaymentId}.", cancellationToken);
-
-        var row = await LoadRowAsync(entity.Id, cancellationToken);
-        return CreatedAtAction(nameof(GetById), new { id = entity.Id }, ToDto(row!));
-    }
+    public ActionResult<InvoiceDto> CreateDraft([FromBody] CreateInvoiceDraftRequest request) =>
+        Conflict("Ya no se crean borradores a mano: la factura se emite sola al publicar el período. El borrador solo existe como reemplazo de una factura anulada.");
 
     // Factura de mora: aparte de la del periodo y siempre manual. Factura los cargos de mora de la unidad en ese periodo que todavia
     // no estan facturados, con el timbrado activo del edificio.
@@ -490,7 +419,7 @@ public class InvoicesController(
 
         // Personal del edificio, o el propietario/residente de la unidad (facturas emitidas y anuladas: el aviso de anulacion la abre).
         var isStaff = await accessScope.CanAccessBuildingAsync(row.BuildingId, cancellationToken);
-        if (!isStaff && !(row.Status is InvoiceStatus.Issued or InvoiceStatus.Voided && await IsLinkedToUnitAsync(row.UnitId, cancellationToken)))
+        if (!isStaff && !(row.Status is InvoiceStatus.Issued or InvoiceStatus.Voided or InvoiceStatus.Reverted && row.Numero != null && await IsLinkedToUnitAsync(row.UnitId, cancellationToken)))
             return Forbid();
 
         var dto = ToDto(row);
@@ -862,14 +791,22 @@ public class InvoicesController(
     // no por /draft-from-owner-payment), se busca por Payment.Reference, mismo patrón que OwnerPaymentsController.GetInvoices.
     private async Task AddInvoiceIssuedNotificationAsync(Invoice invoice, CancellationToken cancellationToken)
     {
+        // Sucesora de una factura anulada: se avisa a toda la unidad que la nueva factura reemplaza a la anulada, tenga o no pago ligado.
+        var replaced = await dbContext.Invoices.AsNoTracking()
+            .Where(x => x.ReemplazadaPorInvoiceId == invoice.Id)
+            .Select(x => new { x.NumeroFormateado })
+            .FirstOrDefaultAsync(cancellationToken);
+
         // Factura sin pago (emitida desde la liquidacion): el aviso va a los propietarios y residentes de la unidad.
-        if (invoice.PaymentId is null && invoice.OwnerPaymentId is null)
+        if (replaced is not null || (invoice.PaymentId is null && invoice.OwnerPaymentId is null))
         {
             var recipients = await ResolveUnitRecipientsAsync(invoice.UnitId, cancellationToken);
             if (recipients.Count == 0) return;
 
-            const string invoiceTitle = "Tu factura fue emitida";
-            var invoiceBody = $"Se emitió la factura {invoice.NumeroFormateado}. Tocá para verla.";
+            var invoiceTitle = replaced is null ? "Tu factura fue emitida" : "Se emitió tu factura nueva";
+            var invoiceBody = replaced is null
+                ? $"Se emitió la factura {invoice.NumeroFormateado}. Tocá para verla."
+                : $"Se emitió la factura nueva {invoice.NumeroFormateado} en reemplazo de la {replaced.NumeroFormateado}, que fue anulada. Tocá para verla.";
             foreach (var recipient in recipients)
             {
                 dbContext.Notifications.Add(new Notification

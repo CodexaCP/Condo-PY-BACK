@@ -1010,8 +1010,9 @@ public class CondoDbContext(DbContextOptions<CondoDbContext> options) : DbContex
         modelBuilder.Entity<Invoice>().Property(x => x.ClientDocument).HasMaxLength(40);
         modelBuilder.Entity<Invoice>().Property(x => x.ClientAddress).HasMaxLength(300);
         modelBuilder.Entity<Invoice>().Property(x => x.ClientEmail).HasMaxLength(160);
+        // Una factura anulada por reversion conserva su numero en la fila, pero ese numero se puede volver a emitir: no cuenta para la unicidad.
         modelBuilder.Entity<Invoice>().HasIndex(x => new { x.InvoiceSeriesId, x.Numero }).IsUnique()
-            .HasFilter("[Numero] IS NOT NULL");
+            .HasFilter("[Numero] IS NOT NULL AND [Status] <> 'Reverted'");
         modelBuilder.Entity<Invoice>().HasIndex(x => x.PaymentId);
         modelBuilder.Entity<Invoice>().HasIndex(x => new { x.CompanyId, x.Status, x.CreatedAtUtc });
         modelBuilder.Entity<Invoice>()
@@ -1031,9 +1032,21 @@ public class CondoDbContext(DbContextOptions<CondoDbContext> options) : DbContex
             .HasOne(x => x.ExpensePeriod).WithMany()
             .HasForeignKey(x => x.ExpensePeriodId).IsRequired(false).OnDelete(DeleteBehavior.Restrict);
         // Una sola factura vigente del periodo por unidad: es la defensa contra la doble emision (doble clic, reintentos o
-        // publicaciones simultaneas). Quedan fuera las anuladas, las de mora (pueden ser varias) y las anteriores (con pago).
+        // publicaciones simultaneas). Quedan fuera las anuladas (con motivo o por reversion), las de mora (pueden ser varias) y las anteriores (con pago).
         modelBuilder.Entity<Invoice>().HasIndex(x => new { x.UnitId, x.ExpensePeriodId }).IsUnique()
-            .HasFilter("[IsDeleted] = 0 AND [PaymentId] IS NULL AND [Kind] = 'Period' AND [Status] <> 'Voided'");
+            .HasFilter("[IsDeleted] = 0 AND [PaymentId] IS NULL AND [Kind] = 'Period' AND [Status] NOT IN ('Voided', 'Reverted')");
+        // Una factura nunca se elimina (ver InvoiceProtection). Se declaran los triggers para que EF no use OUTPUT sin INTO al actualizar.
+        modelBuilder.Entity<Invoice>().ToTable(t =>
+        {
+            t.HasTrigger(InvoiceProtection.InvoiceDeleteTrigger);
+            t.HasTrigger(InvoiceProtection.InvoiceUpdateTrigger);
+        });
+        modelBuilder.Entity<InvoiceCharge>().ToTable(t => t.HasTrigger(InvoiceProtection.ChargeDeleteTrigger));
+        modelBuilder.Entity<InvoiceAuditLog>().ToTable(t =>
+        {
+            t.HasTrigger(InvoiceProtection.AuditDeleteTrigger);
+            t.HasTrigger(InvoiceProtection.AuditUpdateTrigger);
+        });
 
         // ── InvoiceCharge ──────────────────────────────────────────────────────
         modelBuilder.Entity<InvoiceCharge>().Property(x => x.Amount).HasColumnType("decimal(18,2)");
@@ -1661,6 +1674,25 @@ public class CondoDbContext(DbContextOptions<CondoDbContext> options) : DbContex
         if (ChangeTracker.Entries<VoteCastEvent>().Any(x => x.State is EntityState.Modified or EntityState.Deleted))
         {
             throw new InvalidOperationException("El historial de votos no se puede modificar ni eliminar.");
+        }
+
+        // Una factura nunca se elimina (ni su detalle ni su bitacora) y solo cambia de estado por el ciclo permitido.
+        if (ChangeTracker.Entries<InvoiceCharge>().Any(x => x.State == EntityState.Deleted)
+            || ChangeTracker.Entries<InvoiceAuditLog>().Any(x => x.State is EntityState.Modified or EntityState.Deleted))
+        {
+            throw new InvalidOperationException(InvoiceProtection.DeleteMessage);
+        }
+
+        foreach (var invoice in ChangeTracker.Entries<Invoice>())
+        {
+            if (invoice.State == EntityState.Deleted)
+                throw new InvalidOperationException(InvoiceProtection.DeleteMessage);
+            if (invoice.State != EntityState.Modified) continue;
+
+            if (invoice.Entity.IsDeleted && !invoice.Property(x => x.IsDeleted).OriginalValue)
+                throw new InvalidOperationException(InvoiceProtection.DeleteMessage);
+            if (!InvoiceStatusRules.CanTransition(invoice.Property(x => x.Status).OriginalValue, invoice.Entity.Status))
+                throw new InvalidOperationException(InvoiceProtection.UpdateMessage);
         }
 
         foreach (var entry in ChangeTracker.Entries<BaseEntity>())
