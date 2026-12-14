@@ -50,5 +50,7 @@ public enum NotificationType
     // La emision de facturas al publicar un periodo se detuvo (timbrado agotado o vencido): la administracion debe cargar uno nuevo.
     InvoiceIssuanceStalled = 45,
     // Una factura emitida se anuló (con motivo): se avisa a propietarios y residentes de la unidad; la nueva se emite aparte.
-    InvoiceVoided = 46
+    InvoiceVoided = 46,
+    // Una nota de credito aprobada se anulo (con motivo): el saldo vuelve a su valor anterior. Se avisa a propietarios y residentes de la unidad.
+    CreditNoteVoided = 47
 }

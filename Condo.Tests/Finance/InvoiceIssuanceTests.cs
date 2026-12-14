@@ -479,6 +479,55 @@ public class InvoiceIssuanceTests(ITestOutputHelper output) : IDisposable
         Assert.Equal(4, _env.T.NewContext().InvoiceSeries.Single(x => x.Id == series.Id).CorrelativoActual);
     }
 
+    private CreditNote AddNoteOnPeriodInvoice(Guid periodId, CreditNoteStatus status, string? fiscalNumero = null)
+    {
+        var invoice = PeriodInvoices(periodId).First();
+        var note = new CreditNote
+        {
+            CompanyId = _env.Company.Id, BuildingId = invoice.BuildingId, UnitId = invoice.UnitId, InvoiceId = invoice.Id,
+            Motivo = "Ajuste", Amount = 10m, Status = status, CreatedByUserId = _env.Admin.Id, FiscalNumero = fiscalNumero
+        };
+        _env.T.Db.CreditNotes.Add(note);
+        _env.T.Db.SaveChanges();
+        return note;
+    }
+
+    [Fact]
+    public async Task DespublicarConUnaNotaDeCreditoAprobadaSeBloqueaYNoCambiaNada()
+    {
+        AddSeries();
+        var (period, _) = ArrangeApproved(3);
+        await PublishAsync(period.Id);
+        AddNoteOnPeriodInvoice(period.Id, CreditNoteStatus.Approved, "002-001-0000009");
+
+        _env.Tenant.Role = "SuperAdmin";
+        var result = await UnpublishAsync(period.Id, "Error de carga");
+
+        var bad = Assert.IsType<BadRequestObjectResult>(result);
+        Assert.Contains("002-001-0000009", bad.Value!.ToString());
+        Assert.All(PeriodInvoices(period.Id), f => Assert.Equal(InvoiceStatus.Issued, f.Status));
+        Assert.Equal(ExpensePeriodStatus.Published, Reload(period.Id).Status);
+    }
+
+    [Fact]
+    public async Task DespublicarRechazaLasNotasDeCreditoEnBorrador()
+    {
+        AddSeries();
+        var (period, _) = ArrangeApproved(3);
+        await PublishAsync(period.Id);
+        var draft = AddNoteOnPeriodInvoice(period.Id, CreditNoteStatus.Draft);
+
+        _env.Tenant.Role = "SuperAdmin";
+        var result = await UnpublishAsync(period.Id, "Error de carga");
+
+        Assert.True(result is null or OkObjectResult);
+        using var db = _env.T.NewContext();
+        var note = db.CreditNotes.Single(x => x.Id == draft.Id);
+        Assert.Equal(CreditNoteStatus.Rejected, note.Status);
+        Assert.Contains("despublicado", note.RejectionReason);
+        Assert.True(db.CreditNoteAuditLogs.Any(x => x.CreditNoteId == draft.Id && x.Action == CreditNoteAuditAction.Rejected));
+    }
+
     // ── Una factura nunca se elimina y solo cambia de estado por el ciclo permitido ──
 
     private Invoice SavedInvoice(InvoiceStatus status)

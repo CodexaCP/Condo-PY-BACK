@@ -1098,6 +1098,19 @@ public class CondoDbContext(DbContextOptions<CondoDbContext> options) : DbContex
         modelBuilder.Entity<CreditNote>().Property(x => x.FiscalEstado).HasMaxLength(100);
         modelBuilder.Entity<CreditNote>().Property(x => x.FiscalObservaciones).HasMaxLength(1000);
         modelBuilder.Entity<CreditNote>().HasIndex(x => x.InvoiceId);
+        // Una nota de credito nunca se elimina (ver CreditNoteProtection). Se declaran los triggers para que EF no use OUTPUT sin INTO al actualizar.
+        modelBuilder.Entity<CreditNote>().ToTable(t =>
+        {
+            t.HasTrigger(CreditNoteProtection.NoteDeleteTrigger);
+            t.HasTrigger(CreditNoteProtection.NoteUpdateTrigger);
+        });
+        modelBuilder.Entity<CreditNoteLine>().ToTable(t => t.HasTrigger(CreditNoteProtection.LineDeleteTrigger));
+        modelBuilder.Entity<CreditNoteAttachment>().ToTable(t => t.HasTrigger(CreditNoteProtection.AttachmentDeleteTrigger));
+        modelBuilder.Entity<CreditNoteAuditLog>().ToTable(t =>
+        {
+            t.HasTrigger(CreditNoteProtection.AuditDeleteTrigger);
+            t.HasTrigger(CreditNoteProtection.AuditUpdateTrigger);
+        });
         modelBuilder.Entity<CreditNote>().HasIndex(x => new { x.CompanyId, x.Status, x.CreatedAtUtc });
         modelBuilder.Entity<CreditNote>().HasIndex(x => new { x.InvoiceSeriesId, x.Numero }).IsUnique()
             .HasFilter("[Numero] IS NOT NULL");
@@ -1681,6 +1694,26 @@ public class CondoDbContext(DbContextOptions<CondoDbContext> options) : DbContex
             || ChangeTracker.Entries<InvoiceAuditLog>().Any(x => x.State is EntityState.Modified or EntityState.Deleted))
         {
             throw new InvalidOperationException(InvoiceProtection.DeleteMessage);
+        }
+
+        // La nota de credito tampoco se elimina ni su detalle, adjuntos o bitacora; su estado sigue el ciclo permitido.
+        if (ChangeTracker.Entries<CreditNoteLine>().Any(x => x.State == EntityState.Deleted)
+            || ChangeTracker.Entries<CreditNoteAttachment>().Any(x => x.State == EntityState.Deleted)
+            || ChangeTracker.Entries<CreditNoteAuditLog>().Any(x => x.State is EntityState.Modified or EntityState.Deleted))
+        {
+            throw new InvalidOperationException(CreditNoteProtection.DeleteMessage);
+        }
+
+        foreach (var note in ChangeTracker.Entries<CreditNote>())
+        {
+            if (note.State == EntityState.Deleted)
+                throw new InvalidOperationException(CreditNoteProtection.DeleteMessage);
+            if (note.State != EntityState.Modified) continue;
+
+            if (note.Entity.IsDeleted && !note.Property(x => x.IsDeleted).OriginalValue)
+                throw new InvalidOperationException(CreditNoteProtection.DeleteMessage);
+            if (!CreditNoteStatusRules.CanTransition(note.Property(x => x.Status).OriginalValue, note.Entity.Status))
+                throw new InvalidOperationException(CreditNoteProtection.UpdateMessage);
         }
 
         foreach (var invoice in ChangeTracker.Entries<Invoice>())

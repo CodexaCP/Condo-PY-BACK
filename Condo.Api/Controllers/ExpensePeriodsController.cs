@@ -1089,6 +1089,17 @@ public class ExpensePeriodsController(
             return BadRequest("No se puede deshacer: ya hay pagos reales aplicados a los cargos de este período. Revertí esos pagos primero si corresponde.");
         }
 
+        // Una nota de credito aprobada ya bajo el saldo con cargos de reverso: hay que anularla antes de despublicar.
+        var periodInvoiceIds = await dbContext.Invoices.AsNoTracking()
+            .Where(x => !x.IsDeleted && x.ExpensePeriodId == id)
+            .Select(x => x.Id)
+            .ToListAsync(cancellationToken);
+        var approvedNotes = await CreditNoteImpact.ApprovedNumbersAsync(dbContext, periodInvoiceIds, cancellationToken);
+        if (approvedNotes.Count > 0)
+        {
+            return BadRequest($"No se puede deshacer: el período tiene notas de crédito aprobadas ({string.Join(", ", approvedNotes)}). Anulalas primero.");
+        }
+
         foreach (var charge in charges)
         {
             charge.IsDeleted = true;
@@ -1122,6 +1133,10 @@ public class ExpensePeriodsController(
                     : "Borrador descartado por reversión: se deshizo la publicación del período."
             });
         }
+
+        // Las notas de credito en borrador de esas facturas ya no tienen donde aprobarse: pasan a Rechazadas (con motivo y auditoria).
+        await CreditNoteImpact.RejectDraftsAsync(
+            dbContext, periodInvoiceIds, $"Período {period.Name} despublicado: {reason}", tenantContext.UserId, cancellationToken);
 
         period.Status = ExpensePeriodStatus.Draft;
         settlement.Status = ExpenseSettlementStatus.Calculated;

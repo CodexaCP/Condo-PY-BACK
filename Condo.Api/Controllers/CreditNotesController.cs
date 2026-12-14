@@ -248,6 +248,12 @@ public class CreditNotesController(
         if (creditNote.Status != CreditNoteStatus.Draft)
             return Conflict("Solo se puede aprobar una nota de crédito en borrador.");
 
+        // La factura pudo anularse despues de armar el borrador: sin factura emitida no hay nada que ajustar.
+        var invoiceStatus = await dbContext.Invoices.AsNoTracking()
+            .Where(x => x.Id == creditNote.InvoiceId).Select(x => (InvoiceStatus?)x.Status).FirstOrDefaultAsync(cancellationToken);
+        if (invoiceStatus != InvoiceStatus.Issued)
+            return Conflict("La factura de esta nota de crédito ya no está emitida: no se puede aprobar.");
+
         var series = await dbContext.InvoiceSeries
             .AsNoTracking()
             .FirstOrDefaultAsync(x => !x.IsDeleted && x.Id == request.InvoiceSeriesId, cancellationToken);
@@ -268,12 +274,14 @@ public class CreditNotesController(
 
         var beforeSnapshot = new { creditNote.Status, creditNote.Numero };
         var exhausted = false;
+        CreditNoteNotice? approvedNotice = null;
 
         var strategy = dbContext.Database.CreateExecutionStrategy();
         await strategy.ExecuteAsync(async () =>
         {
             dbContext.ChangeTracker.Clear();
             exhausted = false;
+            approvedNotice = null;
             await using var transaction = await dbContext.Database.BeginTransactionAsync(cancellationToken);
 
             var connection = dbContext.Database.GetDbConnection();
@@ -365,7 +373,10 @@ public class CreditNotesController(
                 Detalle = $"Nota de crédito aprobada y numerada como {tracked.FiscalNumero} (timbrado {tracked.FiscalTimbrado}) por {Money.Format(tracked.Amount)}."
             });
 
-            await AddCreditNoteApprovedNotificationAsync(tracked, cancellationToken);
+            approvedNotice = await AddCreditNoteNoticeAsync(
+                tracked, NotificationType.CreditNoteApproved, "Se aprobó una nota de crédito",
+                (number, invoiceNumber) => $"Se aprobó la nota de crédito {number} por {Money.Format(tracked.Amount)} sobre tu factura {invoiceNumber}. Motivo: {tracked.Motivo}.",
+                cancellationToken);
 
             await dbContext.SaveChangesAsync(cancellationToken);
             await transaction.CommitAsync(cancellationToken);
@@ -373,6 +384,8 @@ public class CreditNotesController(
 
         if (exhausted)
             return Conflict("El timbrado está agotado, vencido o inactivo. Cargá un nuevo timbrado antes de aprobar.");
+
+        await PushNoticeAsync(approvedNotice, cancellationToken);
 
         var row = await LoadRowAsync(id, cancellationToken);
         var lines = await LoadLinesAsync(id, cancellationToken);
@@ -430,11 +443,13 @@ public class CreditNotesController(
             return Conflict("Solo se puede anular una nota de crédito aprobada.");
 
         var beforeSnapshot = new { creditNote.Status };
+        CreditNoteNotice? voidedNotice = null;
 
         var strategy = dbContext.Database.CreateExecutionStrategy();
         await strategy.ExecuteAsync(async () =>
         {
             dbContext.ChangeTracker.Clear();
+            voidedNotice = null;
             await using var transaction = await dbContext.Database.BeginTransactionAsync(cancellationToken);
 
             var tracked = await dbContext.CreditNotes.FirstAsync(x => x.Id == id, cancellationToken);
@@ -484,9 +499,17 @@ public class CreditNotesController(
                 Detalle = $"Nota de crédito anulada. Motivo: {motivo}."
             });
 
+            // Aviso a propietarios y residentes: el saldo vuelve a su valor anterior.
+            voidedNotice = await AddCreditNoteNoticeAsync(
+                tracked, NotificationType.CreditNoteVoided, "Se anuló una nota de crédito",
+                (number, invoiceNumber) => $"La nota de crédito {number} por {Money.Format(tracked.Amount)} sobre tu factura {invoiceNumber} fue anulada. Motivo: {motivo}. El saldo vuelve a su valor anterior.",
+                cancellationToken);
+
             await dbContext.SaveChangesAsync(cancellationToken);
             await transaction.CommitAsync(cancellationToken);
         });
+
+        await PushNoticeAsync(voidedNotice, cancellationToken);
 
         var row = await LoadRowAsync(id, cancellationToken);
         var lines = await LoadLinesAsync(id, cancellationToken);
@@ -524,7 +547,7 @@ public class CreditNotesController(
         if (creditNote is null) return NotFound();
 
         var isStaff = await accessScope.CanAccessBuildingAsync(creditNote.BuildingId, cancellationToken);
-        if (!isStaff && !(creditNote.Status == CreditNoteStatus.Approved && await IsLinkedToUnitAsync(creditNote.UnitId, cancellationToken)))
+        if (!isStaff && !(creditNote.Status is CreditNoteStatus.Approved or CreditNoteStatus.Voided && creditNote.FiscalNumero != null && await IsLinkedToUnitAsync(creditNote.UnitId, cancellationToken)))
             return Forbid();
 
         var lines = await LoadLinesAsync(id, cancellationToken);
@@ -629,6 +652,10 @@ public class CreditNotesController(
         if (creditNote is null) return NotFound();
         if (!await accessScope.CanAccessBuildingAsync(creditNote.BuildingId, cancellationToken)) return Forbid();
 
+        // Solo mientras la nota esta en borrador: aprobada, rechazada o anulada es documentacion fiscal y no se quita nada.
+        if (creditNote.Status != CreditNoteStatus.Draft)
+            return Conflict("Solo se pueden quitar adjuntos de una nota de crédito en borrador.");
+
         var attachment = await dbContext.CreditNoteAttachments
             .FirstOrDefaultAsync(x => !x.IsDeleted && x.Id == attachmentId && x.CreditNoteId == id, cancellationToken);
         if (attachment is null) return NotFound();
@@ -729,62 +756,43 @@ public class CreditNotesController(
         return (client?.Name, client?.Document, client?.DocumentType);
     }
 
-    private async Task AddCreditNoteApprovedNotificationAsync(CreditNote creditNote, CancellationToken cancellationToken)
+    // Aviso de una NC a todos los propietarios y residentes vigentes de la unidad. Agrega las notificaciones al contexto (se guardan con la
+    // transaccion del llamador) y devuelve lo necesario para mandar el push DESPUES del commit. Abre la factura (estado de cuenta en la app).
+    private sealed record CreditNoteNotice(List<Guid> Recipients, string Title, string Body, Guid InvoiceId);
+
+    private async Task<CreditNoteNotice?> AddCreditNoteNoticeAsync(
+        CreditNote creditNote, NotificationType type, string title, Func<string, string, string> body, CancellationToken cancellationToken)
     {
-        var invoice = await dbContext.Invoices.AsNoTracking()
-            .FirstOrDefaultAsync(x => x.Id == creditNote.InvoiceId, cancellationToken);
-        if (invoice is null) return;
+        var invoiceNumber = await dbContext.Invoices.AsNoTracking()
+            .Where(x => x.Id == creditNote.InvoiceId).Select(x => x.NumeroFormateado).FirstOrDefaultAsync(cancellationToken);
 
-        Guid? ownerPaymentId = invoice.OwnerPaymentId;
-        Guid? recipientId = null;
+        var recipients = await UnitRecipients.ResolveAsync(dbContext, creditNote.UnitId, cancellationToken);
+        if (recipients.Count == 0) return null;
 
-        if (ownerPaymentId.HasValue)
+        var text = body(creditNote.FiscalNumero ?? creditNote.Id.ToString()[..8], invoiceNumber ?? string.Empty);
+        foreach (var recipient in recipients)
         {
-            var ownerPayment = await dbContext.OwnerPayments.AsNoTracking()
-                .FirstOrDefaultAsync(x => x.Id == ownerPaymentId.Value, cancellationToken);
-            recipientId = ownerPayment?.OwnerId;
-        }
-        else if (invoice.PaymentId is null)
-        {
-            // Factura emitida desde la liquidacion (sin pago): el aviso va al propietario principal de la unidad.
-            recipientId = await dbContext.UnitOwners.AsNoTracking()
-                .Where(x => !x.IsDeleted && x.UnitId == invoice.UnitId)
-                .OrderByDescending(x => x.IsPrimary).ThenBy(x => x.CreatedAtUtc)
-                .Select(x => (Guid?)x.OwnerId)
-                .FirstOrDefaultAsync(cancellationToken);
-        }
-        else
-        {
-            var payment = await dbContext.Payments.AsNoTracking()
-                .FirstOrDefaultAsync(x => x.Id == invoice.PaymentId, cancellationToken);
-            if (payment is not null)
+            dbContext.Notifications.Add(new Notification
             {
-                var ownerPayment = await dbContext.OwnerPayments.AsNoTracking()
-                    .Where(x => !x.IsDeleted && x.CompanyId == creditNote.CompanyId && x.Reference == payment.Reference)
-                    .OrderByDescending(x => x.CreatedAtUtc)
-                    .FirstOrDefaultAsync(cancellationToken);
-                ownerPaymentId = ownerPayment?.Id;
-                recipientId = ownerPayment?.OwnerId;
-            }
+                CompanyId = creditNote.CompanyId, RecipientId = recipient, Type = type,
+                Title = title, Body = text, EntityType = "Invoice", EntityId = creditNote.InvoiceId
+            });
         }
 
-        if (recipientId is null) return;
+        return new CreditNoteNotice(recipients, title, text, creditNote.InvoiceId);
+    }
 
-        const string title = "Se aprobó una nota de crédito";
-        var body = $"Se aprobó un ajuste de {Money.Format(creditNote.Amount)} sobre tu comprobante {invoice.NumeroFormateado ?? string.Empty}. Toca para ver más detalles.";
-
-        dbContext.Notifications.Add(new Notification
+    private async Task PushNoticeAsync(CreditNoteNotice? notice, CancellationToken cancellationToken)
+    {
+        if (notice is null) return;
+        try
         {
-            CompanyId = creditNote.CompanyId,
-            RecipientId = recipientId.Value,
-            Type = NotificationType.CreditNoteApproved,
-            Title = title,
-            Body = body,
-            EntityType = "OwnerPayment",
-            EntityId = ownerPaymentId
-        });
-
-        await pushDispatcher.NotifyUserAsync(recipientId.Value, title, body, "OwnerPayment", ownerPaymentId, cancellationToken);
+            await pushDispatcher.NotifyUsersAsync(notice.Recipients, notice.Title, notice.Body, "Invoice", notice.InvoiceId, cancellationToken);
+        }
+        catch (Exception)
+        {
+            // La operacion ya quedo confirmada; un fallo del push no la deshace (el aviso queda en la campana).
+        }
     }
 
     private async Task LogAsync(Guid creditNoteId, Guid companyId, CreditNoteAuditAction action, object? before, object? after, string detalle, CancellationToken cancellationToken)

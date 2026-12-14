@@ -2153,7 +2153,14 @@ namespace Condo.Infrastructure.Persistence.Migrations
 
                     b.HasIndex("CompanyId", "Status", "CreatedAtUtc");
 
-                    b.ToTable("CreditNotes");
+                    b.ToTable("CreditNotes", t =>
+                        {
+                            t.HasTrigger("TR_CreditNotes_NoDelete");
+
+                            t.HasTrigger("TR_CreditNotes_Protected");
+                        });
+
+                    b.HasAnnotation("SqlServer:UseSqlOutputClause", false);
                 });
 
             modelBuilder.Entity("Condo.Domain.Entities.CreditNoteAttachment", b =>
@@ -2206,7 +2213,12 @@ namespace Condo.Infrastructure.Persistence.Migrations
 
                     b.HasIndex("UploadedByUserId");
 
-                    b.ToTable("CreditNoteAttachments");
+                    b.ToTable("CreditNoteAttachments", t =>
+                        {
+                            t.HasTrigger("TR_CreditNoteAttachments_NoDelete");
+                        });
+
+                    b.HasAnnotation("SqlServer:UseSqlOutputClause", false);
                 });
 
             modelBuilder.Entity("Condo.Domain.Entities.CreditNoteAuditLog", b =>
@@ -2257,7 +2269,14 @@ namespace Condo.Infrastructure.Persistence.Migrations
 
                     b.HasIndex("CreditNoteId", "TimestampUtc");
 
-                    b.ToTable("CreditNoteAuditLogs");
+                    b.ToTable("CreditNoteAuditLogs", t =>
+                        {
+                            t.HasTrigger("TR_CreditNoteAuditLogs_NoDelete");
+
+                            t.HasTrigger("TR_CreditNoteAuditLogs_NoUpdate");
+                        });
+
+                    b.HasAnnotation("SqlServer:UseSqlOutputClause", false);
                 });
 
             modelBuilder.Entity("Condo.Domain.Entities.CreditNoteLine", b =>
@@ -2299,7 +2318,12 @@ namespace Condo.Infrastructure.Persistence.Migrations
 
                     b.HasIndex("ExpenseChargeId");
 
-                    b.ToTable("CreditNoteLines");
+                    b.ToTable("CreditNoteLines", t =>
+                        {
+                            t.HasTrigger("TR_CreditNoteLines_NoDelete");
+                        });
+
+                    b.HasAnnotation("SqlServer:UseSqlOutputClause", false);
                 });
 
             modelBuilder.Entity("Condo.Domain.Entities.DeviceToken", b =>

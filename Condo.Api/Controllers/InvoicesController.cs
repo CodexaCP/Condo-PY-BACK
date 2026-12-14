@@ -645,6 +645,7 @@ public class InvoicesController(
 
         var motivo = request.Motivo.Trim();
         var notIssued = false;
+        var blockedByCreditNotes = new List<string>();
         var recipients = new List<Guid>();
         var voidedNumber = string.Empty;
 
@@ -654,6 +655,7 @@ public class InvoicesController(
         {
             dbContext.ChangeTracker.Clear();
             notIssued = false;
+            blockedByCreditNotes = new List<string>();
             recipients = new List<Guid>();
 
             await using var transaction = await dbContext.Database.BeginTransactionAsync(cancellationToken);
@@ -663,6 +665,15 @@ public class InvoicesController(
             {
                 await transaction.RollbackAsync(cancellationToken);
                 notIssued = true;
+                return;
+            }
+
+            // Una nota de credito aprobada ya bajo el saldo con cargos de reverso: hay que anularla primero.
+            var approvedNotes = await CreditNoteImpact.ApprovedNumbersAsync(dbContext, [invoice.Id], cancellationToken);
+            if (approvedNotes.Count > 0)
+            {
+                await transaction.RollbackAsync(cancellationToken);
+                blockedByCreditNotes = approvedNotes;
                 return;
             }
 
@@ -700,6 +711,10 @@ public class InvoicesController(
 
             invoice.ReemplazadaPorInvoiceId = successor.Id;
 
+            // Las notas de credito en borrador de esta factura ya no tienen donde aprobarse: pasan a Rechazadas (con motivo y auditoria).
+            await CreditNoteImpact.RejectDraftsAsync(
+                dbContext, [invoice.Id], $"Factura {voidedNumber} anulada: {motivo}", tenantContext.UserId, cancellationToken);
+
             dbContext.InvoiceAuditLogs.Add(new InvoiceAuditLog
             {
                 CompanyId = invoice.CompanyId,
@@ -730,6 +745,8 @@ public class InvoicesController(
         });
 
         if (notIssued) return Conflict("Solo se puede anular una factura emitida.");
+        if (blockedByCreditNotes.Count > 0)
+            return Conflict($"Esta factura tiene notas de crédito aprobadas ({string.Join(", ", blockedByCreditNotes)}). Anulalas primero (Facturación › Notas de crédito) y después anulá la factura.");
 
         if (recipients.Count > 0)
         {
@@ -753,19 +770,8 @@ public class InvoicesController(
         $"La factura {numero} fue anulada. Motivo: {motivo}. Se emitirá una factura nueva en su reemplazo.";
 
     // Propietarios y residentes vigentes de la unidad (con usuario de la app), sin repetir.
-    private async Task<List<Guid>> ResolveUnitRecipientsAsync(Guid unitId, CancellationToken cancellationToken)
-    {
-        var owners = await dbContext.UnitOwners.AsNoTracking()
-            .Where(x => !x.IsDeleted && x.UnitId == unitId)
-            .Select(x => x.OwnerId)
-            .ToListAsync(cancellationToken);
-        var residents = await dbContext.UnitResidents.AsNoTracking()
-            .Where(x => !x.IsDeleted && x.EndDate == null && x.UnitId == unitId
-                        && x.Resident != null && x.Resident.ApplicationUserId != null)
-            .Select(x => x.Resident!.ApplicationUserId!.Value)
-            .ToListAsync(cancellationToken);
-        return owners.Concat(residents).Distinct().ToList();
-    }
+    private Task<List<Guid>> ResolveUnitRecipientsAsync(Guid unitId, CancellationToken cancellationToken) =>
+        UnitRecipients.ResolveAsync(dbContext, unitId, cancellationToken);
 
     private async Task<bool> IsLinkedToUnitAsync(Guid unitId, CancellationToken cancellationToken)
     {
