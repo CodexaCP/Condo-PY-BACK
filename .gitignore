@@ -56,3 +56,8 @@ docs/ESPECIFICACION_APP_ENCARGADO.md
 /Condo.Api/uploads/
 # Excepción: datos de ejemplo que leen las pruebas (FinancePlanSampleFilesTests)
 !/docs/ejemplos/plan-cuentas-cliente-*.xlsx
+
+# Excepción: memoria e instrucciones de Claude
+!/CLAUDE.md
+!/PROJECT_MEMORY.md
+!/AGENTS.md
