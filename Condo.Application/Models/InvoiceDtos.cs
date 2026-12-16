@@ -87,7 +87,10 @@ public class InvoiceDto
     public string BuildingName { get; set; } = string.Empty;
     public Guid UnitId { get; set; }
     public string UnitCode { get; set; } = string.Empty;
-    public Guid PaymentId { get; set; }
+    // null en las facturas emitidas al publicar la liquidacion (no nacen de un pago).
+    public Guid? PaymentId { get; set; }
+    public Guid? ExpensePeriodId { get; set; }
+    public InvoiceKind Kind { get; set; }
     public Guid? InvoiceSeriesId { get; set; }
     public string? SeriesRazonSocial { get; set; }
     public string? SeriesRuc { get; set; }
@@ -195,8 +198,8 @@ public class InvoiceLedgerRowDto
     public DateTime? LiquidationPublishedAtUtc { get; set; }
     public string? LiquidationPublishedBy { get; set; }
 
-    // Pago
-    public Guid PaymentId { get; set; }
+    // Pago (vacio en las facturas emitidas al publicar la liquidacion)
+    public Guid? PaymentId { get; set; }
     public string PaymentReference { get; set; } = string.Empty;
     public DateOnly PaymentDate { get; set; }
     public decimal PaymentAmount { get; set; }
@@ -213,9 +216,12 @@ public class InvoiceLedgerSummaryDto
     public int DraftCount { get; set; }
     public int IssuedCount { get; set; }
     public int VoidedCount { get; set; }
+    // Anuladas por reversion (periodo despublicado): aparte de las anuladas con motivo.
+    public int ReversedCount { get; set; }
     public decimal DraftAmount { get; set; }
     public decimal IssuedAmount { get; set; }
     public decimal VoidedAmount { get; set; }
+    public decimal ReversedAmount { get; set; }
 }
 
 public class InvoiceLedgerDto
@@ -235,6 +241,23 @@ public class CreateInvoiceDraftRequest
 public class CreateOwnerPaymentInvoiceDraftsRequest
 {
     public Guid OwnerPaymentId { get; set; }
+}
+
+// Avance de la emision de facturas al publicar un periodo ("Emitiendo X de N").
+public class PeriodIssuanceProgressDto
+{
+    public Guid ExpensePeriodId { get; set; }
+    public ExpensePeriodStatus Status { get; set; }
+    public int Total { get; set; }
+    public int Issued { get; set; }
+    public int Pending { get; set; }
+    public bool Completed { get; set; }
+}
+
+public class IssueLateFeeInvoiceRequest
+{
+    public Guid ExpensePeriodId { get; set; }
+    public Guid UnitId { get; set; }
 }
 
 public class EmitInvoiceRequest

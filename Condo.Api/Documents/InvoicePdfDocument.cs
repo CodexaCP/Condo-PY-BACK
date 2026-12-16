@@ -477,6 +477,12 @@ public sealed class InvoicePdfDocument(InvoiceDto invoice, bool standardTemplate
                 .Background("#FEE2E2").Border(1).BorderColor("#DC2626").Padding(6)
                 .Text($"FACTURA ANULADA — {invoice.MotivoAnulacion}").FontSize(9).Bold().FontColor("#991B1B");
         }
+        else if (invoice.Status == InvoiceStatus.Reverted)
+        {
+            l.Layer().TranslateX(MX(34.01575f)).TranslateY(PageHeight - MY(105f)).Width(MW(34.01575f, 527.2441f)).Height(34f)
+                .Background("#FEF3C7").Border(1).BorderColor("#D97706").Padding(6)
+                .Text($"FACTURA ANULADA POR REVERSIÓN — {invoice.MotivoAnulacion}").FontSize(9).Bold().FontColor("#92400E");
+        }
         else if (invoice.Status != InvoiceStatus.Issued)
         {
             l.Layer().TranslateX(MX(34.01575f)).TranslateY(PageHeight - MY(105f)).Width(MW(34.01575f, 527.2441f)).Height(40f)

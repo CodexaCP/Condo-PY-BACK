@@ -318,7 +318,7 @@ public class ClearingAccountTests
         var credits = new OwnerCreditService(env.T.Db);
         var comprobantes = new ComprobanteService(env.T.Db, credits);
         return new OwnerPaymentsController(
-            env.T.Db, env.Tenant, env.Access, credits, comprobantes, new InvoiceDraftService(env.T.Db, env.Access),
+            env.T.Db, env.Tenant, env.Access, credits, comprobantes,
             new PushDispatcher(env.T.Db, new NoopPushSender(), NullLogger<PushDispatcher>.Instance),
             new OwnerPaymentSettlementService(env.T.Db, credits, comprobantes));
     }

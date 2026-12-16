@@ -194,16 +194,26 @@ public class ConfigCenterPhase1Tests : IDisposable
     {
         _env.Access.Buildings.Add(_env.Building.Id);
 
+        // Pagos online (la integracion con Bancard) es solo del SuperAdmin: el resto de los roles no la ve.
+        _env.LoginAs("SuperAdmin");
+        var superAdmin = await Overview();
+        Assert.Equal(15, superAdmin.Sections.Count);
+        Assert.True(Section(superAdmin, ConfigSectionKeys.Payments).CanEdit);
+
         _env.LoginAs("CompanyAdmin");
-        Assert.Equal(15, (await Overview()).Sections.Count);
+        var admin = await Overview();
+        Assert.Equal(14, admin.Sections.Count);
+        Assert.DoesNotContain(admin.Sections, s => s.Key == ConfigSectionKeys.Payments);
 
         _env.LoginAs("CompanyOperator");
-        Assert.Equal(15, (await Overview()).Sections.Count);
+        var operatorView = await Overview();
+        Assert.Equal(14, operatorView.Sections.Count);
+        Assert.DoesNotContain(operatorView.Sections, s => s.Key == ConfigSectionKeys.Payments);
 
         _env.LoginAs("BuildingManager");
         var manager = await Overview();
         Assert.Equal(
-            [ConfigSectionKeys.LateFee, ConfigSectionKeys.Chart, ConfigSectionKeys.Taxes, ConfigSectionKeys.Suppliers, ConfigSectionKeys.Closing, ConfigSectionKeys.Budget, ConfigSectionKeys.Reconciliation, ConfigSectionKeys.Accounting, ConfigSectionKeys.Payments],
+            [ConfigSectionKeys.LateFee, ConfigSectionKeys.Chart, ConfigSectionKeys.Taxes, ConfigSectionKeys.Suppliers, ConfigSectionKeys.Closing, ConfigSectionKeys.Budget, ConfigSectionKeys.Reconciliation, ConfigSectionKeys.Accounting],
             manager.Sections.Select(s => s.Key).ToArray());
     }
 

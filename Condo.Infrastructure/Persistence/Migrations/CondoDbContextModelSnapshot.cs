@@ -2153,7 +2153,14 @@ namespace Condo.Infrastructure.Persistence.Migrations
 
                     b.HasIndex("CompanyId", "Status", "CreatedAtUtc");
 
-                    b.ToTable("CreditNotes");
+                    b.ToTable("CreditNotes", t =>
+                        {
+                            t.HasTrigger("TR_CreditNotes_NoDelete");
+
+                            t.HasTrigger("TR_CreditNotes_Protected");
+                        });
+
+                    b.HasAnnotation("SqlServer:UseSqlOutputClause", false);
                 });
 
             modelBuilder.Entity("Condo.Domain.Entities.CreditNoteAttachment", b =>
@@ -2206,7 +2213,12 @@ namespace Condo.Infrastructure.Persistence.Migrations
 
                     b.HasIndex("UploadedByUserId");
 
-                    b.ToTable("CreditNoteAttachments");
+                    b.ToTable("CreditNoteAttachments", t =>
+                        {
+                            t.HasTrigger("TR_CreditNoteAttachments_NoDelete");
+                        });
+
+                    b.HasAnnotation("SqlServer:UseSqlOutputClause", false);
                 });
 
             modelBuilder.Entity("Condo.Domain.Entities.CreditNoteAuditLog", b =>
@@ -2257,7 +2269,14 @@ namespace Condo.Infrastructure.Persistence.Migrations
 
                     b.HasIndex("CreditNoteId", "TimestampUtc");
 
-                    b.ToTable("CreditNoteAuditLogs");
+                    b.ToTable("CreditNoteAuditLogs", t =>
+                        {
+                            t.HasTrigger("TR_CreditNoteAuditLogs_NoDelete");
+
+                            t.HasTrigger("TR_CreditNoteAuditLogs_NoUpdate");
+                        });
+
+                    b.HasAnnotation("SqlServer:UseSqlOutputClause", false);
                 });
 
             modelBuilder.Entity("Condo.Domain.Entities.CreditNoteLine", b =>
@@ -2299,7 +2318,12 @@ namespace Condo.Infrastructure.Persistence.Migrations
 
                     b.HasIndex("ExpenseChargeId");
 
-                    b.ToTable("CreditNoteLines");
+                    b.ToTable("CreditNoteLines", t =>
+                        {
+                            t.HasTrigger("TR_CreditNoteLines_NoDelete");
+                        });
+
+                    b.HasAnnotation("SqlServer:UseSqlOutputClause", false);
                 });
 
             modelBuilder.Entity("Condo.Domain.Entities.DeviceToken", b =>
@@ -3099,6 +3123,9 @@ namespace Condo.Infrastructure.Persistence.Migrations
                         .IsRequired()
                         .HasColumnType("nvarchar(max)");
 
+                    b.Property<Guid?>("ExpensePeriodId")
+                        .HasColumnType("uniqueidentifier");
+
                     b.Property<DateTime?>("FechaAnulacionUtc")
                         .HasColumnType("datetime2");
 
@@ -3110,6 +3137,11 @@ namespace Condo.Infrastructure.Persistence.Migrations
 
                     b.Property<bool>("IsDeleted")
                         .HasColumnType("bit");
+
+                    b.Property<string>("Kind")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("nvarchar(20)");
 
                     b.Property<decimal>("MontoTotal")
                         .HasColumnType("decimal(18,2)");
@@ -3128,7 +3160,7 @@ namespace Condo.Infrastructure.Persistence.Migrations
                     b.Property<Guid?>("OwnerPaymentId")
                         .HasColumnType("uniqueidentifier");
 
-                    b.Property<Guid>("PaymentId")
+                    b.Property<Guid?>("PaymentId")
                         .HasColumnType("uniqueidentifier");
 
                     b.Property<Guid?>("ReemplazadaPorInvoiceId")
@@ -3149,21 +3181,32 @@ namespace Condo.Infrastructure.Persistence.Migrations
 
                     b.HasIndex("BuildingId");
 
+                    b.HasIndex("ExpensePeriodId");
+
                     b.HasIndex("OwnerPaymentId");
 
                     b.HasIndex("PaymentId");
 
                     b.HasIndex("ReemplazadaPorInvoiceId");
 
-                    b.HasIndex("UnitId");
-
                     b.HasIndex("InvoiceSeriesId", "Numero")
                         .IsUnique()
-                        .HasFilter("[Numero] IS NOT NULL");
+                        .HasFilter("[Numero] IS NOT NULL AND [Status] <> 'Reverted'");
+
+                    b.HasIndex("UnitId", "ExpensePeriodId")
+                        .IsUnique()
+                        .HasFilter("[IsDeleted] = 0 AND [PaymentId] IS NULL AND [Kind] = 'Period' AND [Status] NOT IN ('Voided', 'Reverted')");
 
                     b.HasIndex("CompanyId", "Status", "CreatedAtUtc");
 
-                    b.ToTable("Invoices");
+                    b.ToTable("Invoices", t =>
+                        {
+                            t.HasTrigger("TR_Invoices_NoDelete");
+
+                            t.HasTrigger("TR_Invoices_Protected");
+                        });
+
+                    b.HasAnnotation("SqlServer:UseSqlOutputClause", false);
                 });
 
             modelBuilder.Entity("Condo.Domain.Entities.InvoiceAuditLog", b =>
@@ -3219,7 +3262,55 @@ namespace Condo.Infrastructure.Persistence.Migrations
 
                     b.HasIndex("InvoiceId", "TimestampUtc");
 
-                    b.ToTable("InvoiceAuditLogs");
+                    b.ToTable("InvoiceAuditLogs", t =>
+                        {
+                            t.HasTrigger("TR_InvoiceAuditLogs_NoDelete");
+
+                            t.HasTrigger("TR_InvoiceAuditLogs_NoUpdate");
+                        });
+
+                    b.HasAnnotation("SqlServer:UseSqlOutputClause", false);
+                });
+
+            modelBuilder.Entity("Condo.Domain.Entities.InvoiceCharge", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<decimal>("Amount")
+                        .HasColumnType("decimal(18,2)");
+
+                    b.Property<Guid>("CompanyId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<DateTime>("CreatedAtUtc")
+                        .HasColumnType("datetime2");
+
+                    b.Property<Guid>("ExpenseChargeId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<Guid>("InvoiceId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<bool>("IsDeleted")
+                        .HasColumnType("bit");
+
+                    b.Property<DateTime>("UpdatedAtUtc")
+                        .HasColumnType("datetime2");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ExpenseChargeId");
+
+                    b.HasIndex("InvoiceId");
+
+                    b.ToTable("InvoiceCharges", t =>
+                        {
+                            t.HasTrigger("TR_InvoiceCharges_NoDelete");
+                        });
+
+                    b.HasAnnotation("SqlServer:UseSqlOutputClause", false);
                 });
 
             modelBuilder.Entity("Condo.Domain.Entities.InvoiceSeries", b =>
@@ -7171,6 +7262,11 @@ namespace Condo.Infrastructure.Persistence.Migrations
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
 
+                    b.HasOne("Condo.Domain.Entities.ExpensePeriod", "ExpensePeriod")
+                        .WithMany()
+                        .HasForeignKey("ExpensePeriodId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
                     b.HasOne("Condo.Domain.Entities.InvoiceSeries", "Series")
                         .WithMany("Invoices")
                         .HasForeignKey("InvoiceSeriesId")
@@ -7184,8 +7280,7 @@ namespace Condo.Infrastructure.Persistence.Migrations
                     b.HasOne("Condo.Domain.Entities.Payment", "Payment")
                         .WithMany()
                         .HasForeignKey("PaymentId")
-                        .OnDelete(DeleteBehavior.Restrict)
-                        .IsRequired();
+                        .OnDelete(DeleteBehavior.Restrict);
 
                     b.HasOne("Condo.Domain.Entities.Invoice", "ReemplazadaPorInvoice")
                         .WithMany()
@@ -7201,6 +7296,8 @@ namespace Condo.Infrastructure.Persistence.Migrations
                     b.Navigation("Building");
 
                     b.Navigation("Company");
+
+                    b.Navigation("ExpensePeriod");
 
                     b.Navigation("OwnerPayment");
 
@@ -7236,6 +7333,25 @@ namespace Condo.Infrastructure.Persistence.Migrations
                     b.Navigation("Invoice");
 
                     b.Navigation("InvoiceSeries");
+                });
+
+            modelBuilder.Entity("Condo.Domain.Entities.InvoiceCharge", b =>
+                {
+                    b.HasOne("Condo.Domain.Entities.ExpenseCharge", "ExpenseCharge")
+                        .WithMany()
+                        .HasForeignKey("ExpenseChargeId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("Condo.Domain.Entities.Invoice", "Invoice")
+                        .WithMany("Charges")
+                        .HasForeignKey("InvoiceId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("ExpenseCharge");
+
+                    b.Navigation("Invoice");
                 });
 
             modelBuilder.Entity("Condo.Domain.Entities.InvoiceSeries", b =>
@@ -8447,6 +8563,11 @@ namespace Condo.Infrastructure.Persistence.Migrations
             modelBuilder.Entity("Condo.Domain.Entities.ExpenseSettlement", b =>
                 {
                     b.Navigation("ExpenseCharges");
+                });
+
+            modelBuilder.Entity("Condo.Domain.Entities.Invoice", b =>
+                {
+                    b.Navigation("Charges");
                 });
 
             modelBuilder.Entity("Condo.Domain.Entities.InvoiceSeries", b =>

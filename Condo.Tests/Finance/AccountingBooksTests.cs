@@ -327,7 +327,7 @@ public class AccountingBooksTests : IDisposable
         _env.LoginAs("BuildingManager");
         Assert.DoesNotContain((await Overview()).Sections, s => s.Key == ConfigSectionKeys.Books);
 
-        _env.LoginAs("CompanyAdmin");
+        _env.LoginAs("SuperAdmin");   // Pagos online es solo del SuperAdmin
         var orders = (await Overview()).Sections.ToDictionary(s => s.Key, s => s.Order);
         Assert.Equal(13, orders[ConfigSectionKeys.Books]);
         Assert.Equal(14, orders[ConfigSectionKeys.Documents]);

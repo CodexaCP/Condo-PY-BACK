@@ -49,7 +49,6 @@ public class OnlinePaymentService(
     OwnerCreditService credits,
     ComprobanteService comprobantes,
     OwnerPaymentSettlementService settlement,
-    InvoiceDraftService invoiceDrafts,
     PushDispatcher push,
     ISecretProtector protector,
     PaymentProviderRegistry providers,
@@ -721,7 +720,6 @@ public class OnlinePaymentService(
         {
             var payment = await db.OwnerPayments.Include(x => x.Units).FirstAsync(x => x.Id == ownerPaymentId, token);
             await NotifyOwnerApprovedAsync(payment, intent.BuildingId, token);
-            await invoiceDrafts.CreateDraftsFromOwnerPaymentAsync(payment, actingUser, token, systemContext: true);
         });
         return result;
     }

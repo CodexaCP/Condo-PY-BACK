@@ -61,7 +61,7 @@ public static class ConfigSections
         new(ConfigSectionKeys.Accounting, 12, "Asientos contables", false, AllStaff, SuperAndAdmin),
         new(ConfigSectionKeys.Books, 13, "Libros contables", false, NoManager, SuperAndAdmin),
         new(ConfigSectionKeys.Documents, 14, "Documentos y comunicación", false, NoManager, SuperAndAdmin),
-        new(ConfigSectionKeys.Payments, 15, "Pagos online", false, AllStaff, SuperAndAdmin)
+        new(ConfigSectionKeys.Payments, 15, "Pagos online", false, SuperOnly, SuperOnly)
     ];
 
     public static ConfigSectionDefinition? Find(string key) =>

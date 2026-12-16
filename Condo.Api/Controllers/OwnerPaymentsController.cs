@@ -22,7 +22,6 @@ public class OwnerPaymentsController(
     IAccessScopeService accessScope,
     OwnerCreditService credits,
     ComprobanteService comprobantes,
-    InvoiceDraftService invoiceDrafts,
     PushDispatcher pushDispatcher,
     OwnerPaymentSettlementService settlement) : ControllerBase
 {
@@ -652,11 +651,6 @@ public class OwnerPaymentsController(
         if (notifyApproved)
             await pushDispatcher.NotifyUserAsync(payment.OwnerId, approvedTitle, approvedBody, "OwnerPayment", payment.Id, ct);
 
-        // Genera de una vez los borradores de factura de este pago (uno por comprobante) — la emision
-        // (elegir timbrado y numerar) sigue siendo un paso manual aparte, porque ahi se consume un
-        // numero real sobre el papel preimpreso.
-        await invoiceDrafts.CreateDraftsFromOwnerPaymentAsync(payment, tenantContext.UserId, ct);
-
         return Ok(ToDto(payment));
     }
 
@@ -903,7 +897,6 @@ public class OwnerPaymentsController(
         await dbContext.SaveChangesAsync(ct);
         if (notifyRegistered)
             await pushDispatcher.NotifyUserAsync(owner.Id, title, body, "OwnerPayment", ownerPayment.Id, ct);
-        await invoiceDrafts.CreateDraftsFromOwnerPaymentAsync(ownerPayment, tenantContext.UserId, ct);
 
         var saved = await dbContext.OwnerPayments
             .AsNoTracking()
@@ -966,8 +959,8 @@ public class OwnerPaymentsController(
             return Conflict("Este pago usó saldo a favor del propietario, por lo que no se puede revertir desde aquí. Consulte con el administrador del sistema.");
 
         var invoices = await dbContext.Invoices
-            .Where(i => !i.IsDeleted && i.Status != InvoiceStatus.Voided
-                        && (i.OwnerPaymentId == payment.Id || paymentIds.Contains(i.PaymentId)))
+            .Where(i => !i.IsDeleted && i.Status != InvoiceStatus.Voided && i.Status != InvoiceStatus.Reverted
+                        && (i.OwnerPaymentId == payment.Id || (i.PaymentId != null && paymentIds.Contains(i.PaymentId.Value))))
             .ToListAsync(ct);
         if (invoices.Any(i => i.Status == InvoiceStatus.Issued))
             return Conflict("Este pago ya tiene una factura emitida. Anule la factura primero (Facturación › Facturas) y luego revierta el pago.");
@@ -977,14 +970,14 @@ public class OwnerPaymentsController(
         // Los borradores todavia no tienen numero ni timbrado: se descartan.
         foreach (var draft in invoices)
         {
-            draft.Status = InvoiceStatus.Voided;
+            draft.Status = InvoiceStatus.Reverted;
             draft.FechaAnulacionUtc = now;
             draft.MotivoAnulacion = $"Pago {payment.Reference} revertido: {reason}";
             dbContext.InvoiceAuditLogs.Add(new InvoiceAuditLog
             {
                 CompanyId = draft.CompanyId,
                 InvoiceId = draft.Id,
-                Action = InvoiceAuditAction.Voided,
+                Action = InvoiceAuditAction.Reverted,
                 UserId = tenantContext.UserId,
                 TimestampUtc = now,
                 DatosAntesJson = System.Text.Json.JsonSerializer.Serialize(new { Status = InvoiceStatus.Draft }),

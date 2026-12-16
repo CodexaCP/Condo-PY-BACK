@@ -25,6 +25,9 @@ public class ExpensePeriodsController(
     DocumentVerificationService documentVerification,
     OwnerCreditService ownerCredits,
     PushDispatcher pushDispatcher,
+    CompanyLocaleService companyLocales,
+    InvoiceIssuanceService invoiceIssuance,
+    PeriodPublicationService periodPublication,
     ILogger<ExpensePeriodsController> logger) : ControllerBase
 {
     // Permisos de liquidacion: CompanyOperator solo calcula; BuildingManager aprueba; CompanyAdmin
@@ -927,6 +930,17 @@ public class ExpensePeriodsController(
             return BadRequest("Este periodo ya fue publicado.");
         }
 
+        // Publicacion ya iniciada (emitiendo facturas): no se repite; si quedo detenida por el timbrado, se vuelve a validar y se retoma.
+        if (period.Status == ExpensePeriodStatus.Issuing)
+        {
+            var resume = await invoiceIssuance.CheckAsync(period, cancellationToken);
+            if (!resume.CanIssue) return Conflict(resume.Error);
+
+            await periodPublication.ProcessPeriodAsync(id, PeriodPublicationService.DefaultBatchSize, cancellationToken);
+            var resumed = await dbContext.ExpensePeriods.AsNoTracking().FirstAsync(x => x.Id == id, cancellationToken);
+            return Ok(await BuildSettlementSummaryAsync(resumed, cancellationToken));
+        }
+
         // La publicacion exige que la liquidacion haya sido aprobada primero por el Encargado de edificio.
         var approvedByManager = settlement.ApprovedByUserId.HasValue
             && await dbContext.ApplicationUsers.AsNoTracking().AnyAsync(
@@ -958,14 +972,55 @@ public class ExpensePeriodsController(
             return BadRequest("Este periodo no tiene cargos generados para publicar.");
         }
 
-        period.Status = ExpensePeriodStatus.Published;
-        settlement.PublishedAtUtc = DateTime.UtcNow;
-        settlement.PublishedByUserId = tenantContext.UserId;
+        var locale = await companyLocales.GetAsync(period.CompanyId, cancellationToken);
+        if (!locale.Country.Capabilities.EmitsInvoices)
+        {
+            // Paises sin facturacion (p. ej. Argentina): se publica como siempre, sin facturas.
+            period.Status = ExpensePeriodStatus.Published;
+            settlement.PublishedAtUtc = DateTime.UtcNow;
+            settlement.PublishedByUserId = tenantContext.UserId;
 
+            await dbContext.SaveChangesAsync(cancellationToken);
+            await NotifyBuildingUsersAsync(period, cancellationToken);
+            await ApplyOwnerCreditsAsync(period, cancellationToken);
+            return Ok(await BuildSettlementSummaryAsync(period, cancellationToken));
+        }
+
+        // Publicar emite la factura valida de cada unidad. Antes de tocar nada se comprueba que el timbrado alcance: si no, no se publica.
+        var check = await invoiceIssuance.CheckAsync(period, cancellationToken);
+        if (!check.CanIssue) return Conflict(check.Error);
+
+        // El periodo queda "Emitiendo": los propietarios no lo ven hasta que todas las facturas esten emitidas. Quien publico queda
+        // registrado desde ya; la fecha de publicacion se fija al terminar.
+        period.Status = ExpensePeriodStatus.Issuing;
+        settlement.PublishedByUserId = tenantContext.UserId;
         await dbContext.SaveChangesAsync(cancellationToken);
-        await NotifyBuildingUsersAsync(period, cancellationToken);
-        await ApplyOwnerCreditsAsync(period, cancellationToken);
-        return Ok(await BuildSettlementSummaryAsync(period, cancellationToken));
+
+        // Primer lote en el momento (edificios chicos terminan aca); el resto lo emite el proceso de fondo en lotes escalonados.
+        await periodPublication.ProcessPeriodAsync(id, PeriodPublicationService.DefaultBatchSize, cancellationToken);
+        var current = await dbContext.ExpensePeriods.AsNoTracking().FirstAsync(x => x.Id == id, cancellationToken);
+        return Ok(await BuildSettlementSummaryAsync(current, cancellationToken));
+    }
+
+    // Avance de la emision de facturas de un periodo que se esta publicando (la pantalla muestra "Emitiendo X de N").
+    [HttpGet("{id:guid}/issuance-progress")]
+    public async Task<ActionResult<PeriodIssuanceProgressDto>> GetIssuanceProgress(Guid id, CancellationToken cancellationToken)
+    {
+        var period = await dbContext.ExpensePeriods.AsNoTracking()
+            .FirstOrDefaultAsync(x => !x.IsDeleted && x.Id == id, cancellationToken);
+        if (period is null) return NotFound();
+        if (!await accessScope.CanAccessBuildingAsync(period.BuildingId, cancellationToken)) return Forbid();
+
+        var progress = await invoiceIssuance.GetProgressAsync(id, cancellationToken);
+        return Ok(new PeriodIssuanceProgressDto
+        {
+            ExpensePeriodId = id,
+            Status = period.Status,
+            Total = progress.Total,
+            Issued = progress.Issued,
+            Pending = progress.Pending,
+            Completed = period.Status != ExpensePeriodStatus.Issuing
+        });
     }
 
     // Deshacer una publicacion hecha por error. Solo SuperAdmin, y solo si todavia no hay ningun
@@ -988,7 +1043,7 @@ public class ExpensePeriodsController(
             return NotFound();
         }
 
-        if (period.Status != ExpensePeriodStatus.Published)
+        if (period.Status is not (ExpensePeriodStatus.Published or ExpensePeriodStatus.Issuing))
         {
             return BadRequest("Este período no está publicado.");
         }
@@ -1034,10 +1089,54 @@ public class ExpensePeriodsController(
             return BadRequest("No se puede deshacer: ya hay pagos reales aplicados a los cargos de este período. Revertí esos pagos primero si corresponde.");
         }
 
+        // Una nota de credito aprobada ya bajo el saldo con cargos de reverso: hay que anularla antes de despublicar.
+        var periodInvoiceIds = await dbContext.Invoices.AsNoTracking()
+            .Where(x => !x.IsDeleted && x.ExpensePeriodId == id)
+            .Select(x => x.Id)
+            .ToListAsync(cancellationToken);
+        var approvedNotes = await CreditNoteImpact.ApprovedNumbersAsync(dbContext, periodInvoiceIds, cancellationToken);
+        if (approvedNotes.Count > 0)
+        {
+            return BadRequest($"No se puede deshacer: el período tiene notas de crédito aprobadas ({string.Join(", ", approvedNotes)}). Anulalas primero.");
+        }
+
         foreach (var charge in charges)
         {
             charge.IsDeleted = true;
         }
+
+        // Despublicar (error humano, sin pagos) no es una anulacion contable: las facturas del periodo quedan "anuladas por reversion"
+        // (la fila se conserva, con motivo y auditoria) y sus numeros se devuelven al timbrado para volver a usarse.
+        var now = DateTime.UtcNow;
+        var periodInvoices = await dbContext.Invoices
+            .Where(x => !x.IsDeleted && x.ExpensePeriodId == id && x.PaymentId == null
+                        && x.Status != InvoiceStatus.Voided && x.Status != InvoiceStatus.Reverted)
+            .ToListAsync(cancellationToken);
+        foreach (var invoice in periodInvoices)
+        {
+            var wasIssued = invoice.Status == InvoiceStatus.Issued;
+            invoice.Status = InvoiceStatus.Reverted;
+            invoice.FechaAnulacionUtc = now;
+            invoice.MotivoAnulacion = $"Publicación del período {period.Name} deshecha: {reason}";
+            if (invoice.MotivoAnulacion.Length > 500) invoice.MotivoAnulacion = invoice.MotivoAnulacion[..500];
+            dbContext.InvoiceAuditLogs.Add(new InvoiceAuditLog
+            {
+                CompanyId = invoice.CompanyId,
+                InvoiceId = invoice.Id,
+                InvoiceSeriesId = invoice.InvoiceSeriesId,
+                Action = InvoiceAuditAction.Reverted,
+                UserId = tenantContext.UserId,
+                TimestampUtc = now,
+                DatosDespuesJson = System.Text.Json.JsonSerializer.Serialize(new { invoice.Status, invoice.MotivoAnulacion }),
+                Detalle = wasIssued
+                    ? $"Factura {invoice.NumeroFormateado} anulada por reversión: se deshizo la publicación de {period.Name}."
+                    : "Borrador descartado por reversión: se deshizo la publicación del período."
+            });
+        }
+
+        // Las notas de credito en borrador de esas facturas ya no tienen donde aprobarse: pasan a Rechazadas (con motivo y auditoria).
+        await CreditNoteImpact.RejectDraftsAsync(
+            dbContext, periodInvoiceIds, $"Período {period.Name} despublicado: {reason}", tenantContext.UserId, cancellationToken);
 
         period.Status = ExpensePeriodStatus.Draft;
         settlement.Status = ExpenseSettlementStatus.Calculated;
@@ -1076,6 +1175,7 @@ public class ExpensePeriodsController(
         }
 
         await dbContext.SaveChangesAsync(cancellationToken);
+        await invoiceIssuance.ReleaseNumbersAsync(periodInvoices.Where(x => x.Numero.HasValue), cancellationToken);
         await pushDispatcher.NotifyUsersAsync(recipientIds, unpublishedTitle, unpublishedBody, "ExpensePeriod", period.Id, cancellationToken);
         return Ok(await BuildSettlementSummaryAsync(period, cancellationToken));
     }
@@ -1101,7 +1201,7 @@ public class ExpensePeriodsController(
             return Forbid();
         }
 
-        if (period.Status == ExpensePeriodStatus.Published)
+        if (period.Status is ExpensePeriodStatus.Published or ExpensePeriodStatus.Issuing)
         {
             return BadRequest("No se puede rechazar una liquidación ya publicada.");
         }
@@ -2005,7 +2105,9 @@ public class ExpensePeriodsController(
             || await dbContext.BuildingIncomes.AnyAsync(x => !x.IsDeleted && x.ExpensePeriodId == expensePeriodId, cancellationToken)
             || await dbContext.ExpenseCharges.AnyAsync(x => !x.IsDeleted && x.ExpensePeriodId == expensePeriodId, cancellationToken)
             || await dbContext.Payments.AnyAsync(x => !x.IsDeleted && x.ExpensePeriodId == expensePeriodId, cancellationToken)
-            || await dbContext.ExpenseSettlements.AnyAsync(x => !x.IsDeleted && x.ExpensePeriodId == expensePeriodId, cancellationToken);
+            || await dbContext.ExpenseSettlements.AnyAsync(x => !x.IsDeleted && x.ExpensePeriodId == expensePeriodId, cancellationToken)
+            // Una factura nunca se elimina: un periodo con facturas (aun anuladas) no se puede borrar.
+            || await dbContext.Invoices.AnyAsync(x => x.ExpensePeriodId == expensePeriodId, cancellationToken);
     }
 
     private static string ResolveName(ExpensePeriodUpsertRequest request) =>

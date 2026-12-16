@@ -96,7 +96,7 @@ public class PaymentConnectionsTests
         private readonly FakeTenantContext _tenant;
         private readonly FakeAccessScope _scope;
 
-        public Scenario(string role = "CompanyAdmin", bool masterKey = true)
+        public Scenario(string role = "SuperAdmin", bool masterKey = true)
         {
             _role = role;
             Company = T.AddCompany();
@@ -409,65 +409,41 @@ public class PaymentConnectionsTests
 
     // ─── Permisos y alcance ──────────────────────────────────────────────────
 
-    [Fact]
-    public async Task El_operador_y_el_encargado_solo_ven_el_estado_y_no_pueden_configurar()
+    // La integracion de pagos es solo del SuperAdmin: ningun otro rol (ni el Administrador de la empresa titular) ve ni toca nada.
+    [Theory]
+    [InlineData("CompanyAdmin")]
+    [InlineData("CompanyOperator")]
+    [InlineData("BuildingManager")]
+    [InlineData("Owner")]
+    public async Task Solo_el_super_admin_ve_y_configura_las_conexiones_de_pago(string role)
     {
         using var admin = new Scenario();
         var created = Ok(await admin.Controller().Create(TpagoRequest(admin), CancellationToken.None));
         Ok(await admin.Controller().SetBuildings(created.Id,
             new PaymentConnectionBuildingsRequest { BuildingIds = [admin.BuildingA.Id, admin.BuildingB.Id] }, CancellationToken.None));
 
-        var managerTenant = new FakeTenantContext { Role = "BuildingManager", CompanyId = admin.Company.Id };
-        var managerScope = new FakeAccessScope(managerTenant);
-        managerScope.Buildings.Add(admin.BuildingA.Id);   // el encargado solo tiene el edificio A
-        var manager = admin.Controller(tenant: managerTenant, scope: managerScope);
+        var tenant = new FakeTenantContext { Role = role, CompanyId = admin.Company.Id };
+        var scope = new FakeAccessScope(tenant);
+        scope.Buildings.Add(admin.BuildingA.Id);
+        var other = admin.Controller(tenant: tenant, scope: scope);
 
-        var list = Ok(await manager.GetAll(null, CancellationToken.None));
-        Assert.False(list.CanEdit);
-        var item = Assert.Single(list.Items);
-        Assert.Equal(["Edificio A"], item.Buildings.Select(b => b.BuildingName));   // solo su edificio
-        Assert.Null(item.Settings);
-        Assert.Null(item.SecretsMasked);
-        Assert.Null(item.CallbackUrl);
-        Assert.DoesNotContain("COM-001", JsonSerializer.Serialize(list));
+        static int Status(ActionResult? result) => ((ObjectResult)result!).StatusCode!.Value;
+        var none = CancellationToken.None;
 
-        Assert.Equal(403, ((ObjectResult)(await manager.Create(TpagoRequest(admin, "Otra"), CancellationToken.None)).Result!).StatusCode);
-        Assert.Equal(403, ((ObjectResult)(await manager.Activate(created.Id, CancellationToken.None)).Result!).StatusCode);
-        Assert.Equal(403, ((ObjectResult)await manager.Delete(created.Id, CancellationToken.None)).StatusCode);
-        Assert.Equal(403, ((ObjectResult)(await manager.GetHistory(created.Id, CancellationToken.None)).Result!).StatusCode);
-    }
+        Assert.Equal(403, Status(other.GetCatalog().Result));
+        Assert.Equal(403, Status((await other.GetAll(null, none)).Result));
+        Assert.Equal(403, Status((await other.GetHistory(created.Id, none)).Result));
+        Assert.Equal(403, Status((await other.Create(TpagoRequest(admin, "Otra"), none)).Result));
+        Assert.Equal(403, Status((await other.Update(created.Id, TpagoRequest(admin), none)).Result));
+        Assert.Equal(403, Status((await other.SetBuildings(created.Id, new PaymentConnectionBuildingsRequest(), none)).Result));
+        Assert.Equal(403, Status((await other.Activate(created.Id, none)).Result));
+        Assert.Equal(403, Status((await other.Disable(created.Id, none)).Result));
+        Assert.Equal(403, Status(await other.Delete(created.Id, none) as ObjectResult));
 
-    [Fact]
-    public async Task Un_encargado_sin_edificios_asignados_a_ninguna_conexion_no_ve_ninguna()
-    {
-        using var admin = new Scenario();
-        var created = Ok(await admin.Controller().Create(TpagoRequest(admin), CancellationToken.None));
-        Ok(await admin.Controller().SetBuildings(created.Id, new PaymentConnectionBuildingsRequest { BuildingIds = [admin.BuildingB.Id] }, CancellationToken.None));
-
-        var managerTenant = new FakeTenantContext { Role = "BuildingManager", CompanyId = admin.Company.Id };
-        var managerScope = new FakeAccessScope(managerTenant);
-        managerScope.Buildings.Add(admin.BuildingA.Id);
-
-        var list = Ok(await admin.Controller(tenant: managerTenant, scope: managerScope).GetAll(null, CancellationToken.None));
-
-        Assert.Empty(list.Items);
-    }
-
-    [Fact]
-    public async Task Una_conexion_de_otra_empresa_no_se_ve_ni_se_toca()
-    {
-        using var s = new Scenario();
-        var created = Ok(await s.Controller().Create(TpagoRequest(s), CancellationToken.None));
-
-        var otherCompany = s.T.AddCompany();
-        var intruder = new FakeTenantContext { Role = "CompanyAdmin", CompanyId = otherCompany.Id };
-        var controller = s.Controller(tenant: intruder, scope: new FakeAccessScope(intruder));
-
-        Assert.Empty(Ok(await controller.GetAll(null, CancellationToken.None)).Items);
-        Assert.IsType<NotFoundResult>((await controller.Update(created.Id, TpagoRequest(s), CancellationToken.None)).Result);
-        Assert.IsType<NotFoundResult>((await controller.Activate(created.Id, CancellationToken.None)).Result);
-        Assert.IsType<NotFoundResult>(await controller.Delete(created.Id, CancellationToken.None));
-        Assert.IsType<NotFoundResult>((await controller.SetBuildings(created.Id, new PaymentConnectionBuildingsRequest(), CancellationToken.None)).Result);
+        // Nada cambio: la conexion sigue como la dejo el SuperAdmin.
+        var list = Ok(await admin.Controller().GetAll(admin.Company.Id, none));
+        Assert.True(list.CanEdit);
+        Assert.Single(list.Items);
     }
 
     [Fact]

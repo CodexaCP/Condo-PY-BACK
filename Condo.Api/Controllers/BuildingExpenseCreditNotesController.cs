@@ -319,7 +319,7 @@ public class BuildingExpenseCreditNotesController(
         var existing = await FindDuplicateAsync(expense.CompanyId, supplierKey, timbradoKey, numeroKey, cancellationToken);
         if (existing is not null) return Conflict(DuplicateMessage(existing));
 
-        var published = period.Status == ExpensePeriodStatus.Published;
+        var published = period.Status is ExpensePeriodStatus.Published or ExpensePeriodStatus.Issuing;
 
         // Gasto ya pagado al proveedor: hay que decidir como se recupera lo acreditado. Si todavia esta por pagar, no hay nada que recuperar.
         var recovery = SupplierRecoveryType.None;
@@ -445,7 +445,7 @@ public class BuildingExpenseCreditNotesController(
         {
             // Solo en borrador: es la unica etapa en la que el gasto se puede cambiar y la liquidacion recalcular.
             if (period.Status == ExpensePeriodStatus.Closed) return BadRequest(ClosedMessage);
-            if (period.Status == ExpensePeriodStatus.Published)
+            if (period.Status is ExpensePeriodStatus.Published or ExpensePeriodStatus.Issuing)
                 return BadRequest("El período ya está publicado: esta nota ya se tuvo en cuenta en la liquidación y no se puede anular.");
 
             expense.Amount += note.Amount;

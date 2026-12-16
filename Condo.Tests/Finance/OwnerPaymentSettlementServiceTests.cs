@@ -24,8 +24,6 @@ public class OwnerPaymentSettlementServiceTests : IDisposable
         return new OwnerPaymentSettlementService(_env.T.Db, credits, new ComprobanteService(_env.T.Db, credits));
     }
 
-    private InvoiceDraftService Drafts() => new(_env.T.Db, _env.Access);
-
     private sealed record Fixture(Unit Unit, ApplicationUser Owner, OwnerPayment Payment);
 
     // Un pago ya revisado, listo para liquidar, de un propietario con una deuda de 100.000 en una unidad.
@@ -78,40 +76,6 @@ public class OwnerPaymentSettlementServiceTests : IDisposable
         Assert.Equal(f.Unit.Id, payment.UnitId);
         Assert.Contains("Pago de propietario aprobado", payment.Notes);
         Assert.Single(payment.Allocations);
-    }
-
-    [Fact]
-    public async Task LosBorradoresDeFacturaSeGeneranConContextoDeSistemaAunqueNadieTengaElEdificioAsignado()
-    {
-        _env.Tenant.Role = "Owner";
-        var f = Arrange();
-        await Settlement().SettleAsync(f.Payment, new SettlementContext(_env.Company.Id, null), default);
-        f.Payment.Status = OwnerPaymentStatus.Approved;
-        await _env.T.Db.SaveChangesAsync();
-
-        var created = await Drafts().CreateDraftsFromOwnerPaymentAsync(f.Payment, _env.Admin.Id, default, systemContext: true);
-
-        var draft = _env.T.NewContext().Invoices.Single();
-        Assert.Equal(created.Single(), draft.Id);
-        Assert.Equal(InvoiceStatus.Draft, draft.Status);
-        Assert.Equal(100_000m, draft.MontoTotal);
-        Assert.Equal(f.Payment.Id, draft.OwnerPaymentId);
-    }
-
-    [Fact]
-    public async Task SinContextoDeSistemaUnaSesionSinElEdificioNoGeneraBorradores()
-    {
-        // Comportamiento de siempre para el personal: los borradores solo se generan para edificios de su alcance.
-        _env.Tenant.Role = "CompanyOperator";
-        var f = Arrange();
-        await Settlement().SettleAsync(f.Payment, new SettlementContext(_env.Company.Id, new HashSet<Guid> { _env.Building.Id }), default);
-        f.Payment.Status = OwnerPaymentStatus.Approved;
-        await _env.T.Db.SaveChangesAsync();
-
-        var created = await Drafts().CreateDraftsFromOwnerPaymentAsync(f.Payment, _env.Admin.Id, default);
-
-        Assert.Empty(created);
-        Assert.Empty(_env.T.NewContext().Invoices.ToList());
     }
 
     // ── Reglas de la liquidacion ─────────────────────────────────────────────
