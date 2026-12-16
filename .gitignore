@@ -54,3 +54,5 @@ docs/ESPECIFICACION_APP_ENCARGADO.md
 *.zip
 /Condo.Api/wwwroot/
 /Condo.Api/uploads/
+# Excepción: datos de ejemplo que leen las pruebas (FinancePlanSampleFilesTests)
+!/docs/ejemplos/plan-cuentas-cliente-*.xlsx
