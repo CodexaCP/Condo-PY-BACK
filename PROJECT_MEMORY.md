@@ -20,6 +20,7 @@ Conocimiento acumulado, no historial. Fuente de verdad: decisión confirmada por
 - Bancard (reglamento, según notas de Tony): sin recargo al cliente por pagar con tarjeta, contracargos hasta 12 meses y reversa solo el mismo día a la misma tarjeta; comercio propio vs marketplace es una decisión de negocio aún abierta.
 - Votaciones (2026-11-11): dos canales (propietario desde su cuenta + personal carga asamblea presencial); informativa por defecto en TODOS los países (también PY) hasta validación legal; gestionan Encargado/CompanyAdmin/SuperAdmin, el Operador solo carga votos.
 - Comandos de voz (2026-11-12): intérprete por reglas propias en el BACK (sin IA ni servicio externo); lo que escribe siempre pide confirmación; antigüedad de morosos = «al menos N» por calendario sobre el comprobante impago más viejo; edificio = el elegido en pantalla.
+- Empresas, condominios, edificios y unidades: solo el equipo de Expenses (SuperAdmin) los crea, modifica y elimina; los roles de la empresa los consultan (2026-12-18). Quedan como estaban: secciones de mora y fondos del Centro de configuración, calibración de la liquidación y exoneración de mora por unidad.
 - Rechazado: pagos parciales, interés compuesto, segundo vencimiento y bloqueo por mora (fuera de alcance, Fase 0 multipaís; también para votar).
 
 ## C. Estado actual (verificar contra el código antes de confiar)

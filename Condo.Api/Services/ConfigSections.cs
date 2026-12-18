@@ -45,10 +45,11 @@ public static class ConfigSections
     /// <summary>Quienes ven el historial de cambios: contiene correos y nombres de quienes configuran, por eso es mas acotado.</summary>
     public static readonly string[] AuditRoles = SuperAndAdmin;
 
+    // Identidad y Cobro se editan en la ficha del edificio, que solo modifica el equipo de Expenses.
     public static readonly IReadOnlyList<ConfigSectionDefinition> All =
     [
-        new(ConfigSectionKeys.Identity, 1, "Identidad y fiscal", true, NoManager, SuperAndAdmin),
-        new(ConfigSectionKeys.Collection, 2, "Cobro y vencimientos", true, NoManager, SuperAndAdmin),
+        new(ConfigSectionKeys.Identity, 1, "Identidad y fiscal", true, NoManager, SuperOnly),
+        new(ConfigSectionKeys.Collection, 2, "Cobro y vencimientos", true, NoManager, SuperOnly),
         new(ConfigSectionKeys.LateFee, 3, "Política de mora", true, AllStaff, SuperAndAdmin),
         new(ConfigSectionKeys.PaymentRule, 4, "Regla de pago", true, NoManager, Nobody),
         new(ConfigSectionKeys.Funds, 5, "Fondos", true, NoManager, SuperAndAdmin),

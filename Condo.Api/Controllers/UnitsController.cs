@@ -214,6 +214,9 @@ public partial class UnitsController(ICondoDbContext dbContext, IAccessScopeServ
     [HttpPost]
     public async Task<ActionResult<UnitDto>> Create([FromBody] UnitUpsertRequest request, CancellationToken cancellationToken)
     {
+        // Las unidades solo las crea, modifica y elimina el equipo de Expenses (SuperAdmin).
+        if (!accessScope.IsSuperAdmin) return Forbid();
+
         if (!IsValidRequest(request, out var validationError))
         {
             return BadRequest(validationError);
@@ -276,6 +279,9 @@ public partial class UnitsController(ICondoDbContext dbContext, IAccessScopeServ
     [HttpPut("{id:guid}")]
     public async Task<ActionResult<UnitDto>> Update(Guid id, [FromBody] UnitUpsertRequest request, CancellationToken cancellationToken)
     {
+        // Las unidades solo las crea, modifica y elimina el equipo de Expenses (SuperAdmin).
+        if (!accessScope.IsSuperAdmin) return Forbid();
+
         if (!IsValidRequest(request, out var validationError))
         {
             return BadRequest(validationError);
@@ -340,6 +346,9 @@ public partial class UnitsController(ICondoDbContext dbContext, IAccessScopeServ
     [HttpDelete("{id:guid}")]
     public async Task<IActionResult> Delete(Guid id, CancellationToken cancellationToken, [FromQuery] bool permanent = false)
     {
+        // Las unidades solo las crea, modifica y elimina el equipo de Expenses (SuperAdmin).
+        if (!accessScope.IsSuperAdmin) return Forbid();
+
         if (permanent) return await DeletePermanentlyAsync(id, cancellationToken);
 
         var entity = await dbContext.Units.FirstOrDefaultAsync(x => !x.IsDeleted && x.Id == id, cancellationToken);

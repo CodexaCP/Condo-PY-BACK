@@ -82,25 +82,10 @@ public partial class BuildingsController(ICondoDbContext dbContext, IAccessScope
     [HttpPost]
     public async Task<ActionResult<BuildingDto>> Create([FromBody] BuildingUpsertRequest request, CancellationToken cancellationToken)
     {
-        var companyId = accessScope.IsSuperAdmin ? request.CompanyId : accessScope.CompanyId;
+        // Los edificios solo los crea, modifica y elimina el equipo de Expenses (SuperAdmin).
+        if (!accessScope.IsSuperAdmin) return Forbid();
 
-        if (!accessScope.IsSuperAdmin && !companyId.HasValue)
-        {
-            return Forbid();
-        }
-
-        if (companyId.HasValue && !await accessScope.CanManageCompanyAsync(companyId.Value, cancellationToken))
-        {
-            return Forbid();
-        }
-
-        // Admin de condominio solo puede asociar edificios a su propio condominio
-        if (accessScope.IsCompanyAdmin && accessScope.CondominiumId.HasValue
-            && request.CondominiumId.HasValue
-            && request.CondominiumId.Value != accessScope.CondominiumId.Value)
-        {
-            return Forbid();
-        }
+        var companyId = request.CompanyId;
 
         var condominium = await ResolveCondominiumAsync(companyId, request.CondominiumId, cancellationToken);
         if (request.CondominiumId.HasValue && condominium is null)
@@ -108,13 +93,7 @@ public partial class BuildingsController(ICondoDbContext dbContext, IAccessScope
             return BadRequest("El condominio no existe o no pertenece a la empresa seleccionada.");
         }
 
-        // Por ahora solo el SuperAdmin configura los modelos de documentos; para el resto se ignora lo enviado.
-        if (!accessScope.IsSuperAdmin)
-        {
-            request.UseStandardTemplates = null;
-            request.InvoicingMode = null;
-        }
-        else if (!request.InvoicingMode.HasValue)
+        if (!request.InvoicingMode.HasValue)
         {
             return BadRequest("El modo de facturación es obligatorio.");
         }
@@ -208,6 +187,8 @@ public partial class BuildingsController(ICondoDbContext dbContext, IAccessScope
     [HttpPut("{id:guid}")]
     public async Task<ActionResult<BuildingDto>> Update(Guid id, [FromBody] BuildingUpsertRequest request, CancellationToken cancellationToken)
     {
+        if (!accessScope.IsSuperAdmin) return Forbid();
+
         var entity = await dbContext.Buildings
             .Include(x => x.Condominium)
             .Include(x => x.BankAccounts.Where(a => !a.IsDeleted))
@@ -219,45 +200,19 @@ public partial class BuildingsController(ICondoDbContext dbContext, IAccessScope
         }
 
         var effectiveCompanyId = await GetEffectiveCompanyIdAsync(entity, cancellationToken);
-        var isBuildingManager = User.IsInRole("BuildingManager");
-        if (isBuildingManager)
-        {
-            if (!await accessScope.CanAccessBuildingAsync(id, cancellationToken))
-            {
-                return Forbid();
-            }
-        }
-        else if (effectiveCompanyId.HasValue)
-        {
-            if (!await accessScope.CanManageCompanyAsync(effectiveCompanyId.Value, cancellationToken))
-            {
-                return Forbid();
-            }
-        }
-        else if (!accessScope.IsSuperAdmin)
-        {
-            return Forbid();
-        }
-
-        var requestedCondominiumId = isBuildingManager ? entity.CondominiumId : request.CondominiumId;
+        var requestedCondominiumId = request.CondominiumId;
         var condominium = await ResolveCondominiumAsync(entity.CompanyId, requestedCondominiumId, cancellationToken);
         if (requestedCondominiumId.HasValue && condominium is null)
         {
             return BadRequest("El condominio no existe o no pertenece a la empresa seleccionada.");
         }
 
-        // Por ahora solo el SuperAdmin configura los modelos de documentos; para el resto se ignora lo enviado.
-        if (!accessScope.IsSuperAdmin)
-        {
-            request.UseStandardTemplates = null;
-            request.InvoicingMode = null;
-        }
-        else if (!request.InvoicingMode.HasValue)
+        if (!request.InvoicingMode.HasValue)
         {
             return BadRequest("El modo de facturación es obligatorio.");
         }
 
-        var validationError = ValidateRequest(request, entity.Ruc, canEditFinancial: !isBuildingManager,
+        var validationError = ValidateRequest(request, entity.Ruc, canEditFinancial: true,
             countryCode: await CountryOfAsync(entity.CompanyId, cancellationToken));
         if (validationError is not null)
         {
@@ -292,22 +247,15 @@ public partial class BuildingsController(ICondoDbContext dbContext, IAccessScope
         entity.Name = normalizedName;
         entity.Code = normalizedCode;
         entity.Address = normalizedAddress;
-        if (!isBuildingManager)
-        {
-            entity.IsActive = request.IsActive;
-        }
+        entity.IsActive = request.IsActive;
         entity.Description = string.IsNullOrWhiteSpace(request.Description) ? null : request.Description.Trim();
         entity.ContactPhonePrefix = string.IsNullOrWhiteSpace(request.ContactPhonePrefix) ? null : request.ContactPhonePrefix.Trim();
         entity.ContactPhone = string.IsNullOrWhiteSpace(request.ContactPhone) ? null : request.ContactPhone.Trim();
         entity.ContactEmail = string.IsNullOrWhiteSpace(request.ContactEmail) ? null : request.ContactEmail.Trim().ToLowerInvariant();
         entity.LateFeeRatePercentage = newRate;
-        // Los porcentajes de la liquidacion los define quien administra; el encargado del edificio no los toca.
-        if (!isBuildingManager)
-        {
-            if (request.IncomeTreatment.HasValue) entity.IncomeTreatment = request.IncomeTreatment.Value;
-            entity.ReserveFundPercentage = NormalizedPercentage(request.ReserveFundPercentage);
-            entity.ExtraordinaryPercentage = NormalizedPercentage(request.ExtraordinaryPercentage);
-        }
+        if (request.IncomeTreatment.HasValue) entity.IncomeTreatment = request.IncomeTreatment.Value;
+        entity.ReserveFundPercentage = NormalizedPercentage(request.ReserveFundPercentage);
+        entity.ExtraordinaryPercentage = NormalizedPercentage(request.ExtraordinaryPercentage);
         entity.LateFeeFrequency = newFrequency;
         entity.BlockOverdueAmenityReservations = request.BlockOverdueAmenityReservations;
         if (request.InvoicingMode.HasValue)
@@ -315,11 +263,9 @@ public partial class BuildingsController(ICondoDbContext dbContext, IAccessScope
         if (request.UseStandardTemplates.HasValue)
             ApplyTemplates(entity, request);
 
-        // La ficha de registro: el encargado del edificio edita lo general y lo legal; lo fiscal, los datos de cobro y
-        // los valores por defecto de cobranza los define quien administra (igual que los porcentajes de la liquidacion).
-        BuildingProfile.Apply(entity, request, canEditFinancial: !isBuildingManager);
+        BuildingProfile.Apply(entity, request, canEditFinancial: true);
         var addedBankAccounts = new List<BuildingBankAccount>();
-        if (!isBuildingManager && request.BankAccounts is not null && effectiveCompanyId.HasValue)
+        if (request.BankAccounts is not null && effectiveCompanyId.HasValue)
         {
             addedBankAccounts = BuildingProfile.SyncBankAccounts(entity, effectiveCompanyId.Value, request.BankAccounts);
             dbContext.BuildingBankAccounts.AddRange(addedBankAccounts);
@@ -373,23 +319,12 @@ public partial class BuildingsController(ICondoDbContext dbContext, IAccessScope
     [HttpDelete("{id:guid}")]
     public async Task<IActionResult> Delete(Guid id, CancellationToken cancellationToken)
     {
+        if (!accessScope.IsSuperAdmin) return Forbid();
+
         var entity = await dbContext.Buildings.FirstOrDefaultAsync(x => !x.IsDeleted && x.Id == id, cancellationToken);
         if (entity is null)
         {
             return NotFound();
-        }
-
-        var effectiveCompanyId = await GetEffectiveCompanyIdAsync(entity, cancellationToken);
-        if (effectiveCompanyId.HasValue)
-        {
-            if (!await accessScope.CanManageCompanyAsync(effectiveCompanyId.Value, cancellationToken))
-            {
-                return Forbid();
-            }
-        }
-        else if (!accessScope.IsSuperAdmin)
-        {
-            return Forbid();
         }
 
         var hasUnits = await dbContext.Units
